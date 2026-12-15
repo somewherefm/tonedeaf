@@ -1,0 +1,13 @@
+# Dependencies & Build Artifacts
+node_modules/
+dist/
+target/
+src-tauri/target/
+
+# Environment & IDE
+.DS_Store
+Thumbs.db
+*.log
+
+# Reference clones inside research
+research/_mornye_ref/

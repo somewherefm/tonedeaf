@@ -1,0 +1,296 @@
+import {
+  ArrowLeft,
+  Heart,
+  Pencil,
+  Play,
+  Plus,
+  Shuffle,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useState } from "react";
+import { useContextMenuStore } from "../core/contextMenuStore";
+import { formatAlbumRuntime, formatDurationMs } from "../core/format";
+import { useLibraryStore } from "../core/libraryStore";
+import { usePlayerStore } from "../core/playerStore";
+import { CoverArt } from "./CoverArt";
+import { PlayingIndicator } from "./PlayingIndicator";
+
+export function PlaylistsView() {
+  const playlists = useLibraryStore((s) => s.playlists);
+  const selectedPlaylist = useLibraryStore((s) => s.selectedPlaylist);
+  const openPlaylist = useLibraryStore((s) => s.openPlaylist);
+  const closePlaylist = useLibraryStore((s) => s.closePlaylist);
+  const createPlaylist = useLibraryStore((s) => s.createPlaylist);
+  const renamePlaylist = useLibraryStore((s) => s.renamePlaylist);
+  const deletePlaylist = useLibraryStore((s) => s.deletePlaylist);
+  const removePlaylistTrack = useLibraryStore((s) => s.removePlaylistTrack);
+  const toggleFavourite = useLibraryStore((s) => s.toggleFavourite);
+
+  const playTracks = usePlayerStore((s) => s.playTracks);
+  const currentTrackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const openTrackMenu = useContextMenuStore((s) => s.openTrackMenu);
+
+  const [newName, setNewName] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+
+  if (selectedPlaylist) {
+    const { playlist, tracks } = selectedPlaylist;
+    return (
+      <div className="h-full overflow-y-auto px-8 py-6">
+        <button
+          type="button"
+          onClick={closePlaylist}
+          className="mb-6 inline-flex items-center gap-1.5 text-xs font-medium opacity-75 hover:opacity-100"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Playlists
+        </button>
+
+        <div className="flex flex-col gap-6 sm:flex-row sm:items-end">
+          <div className="w-44 shrink-0 overflow-hidden rounded-xl shadow-md">
+            <CoverArt hash={playlist.cover_hash} alt={playlist.name} size={800} />
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-2">
+            {renaming ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await renamePlaylist(playlist.id, renameValue);
+                  setRenaming(false);
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={renameValue}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  className="rounded-lg border px-3 py-1.5 text-xl font-bold outline-none"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium text-white"
+                  style={{ backgroundColor: "var(--accent)" }}
+                >
+                  Save
+                </button>
+              </form>
+            ) : (
+              <div className="flex items-center gap-3">
+                <h2 className="text-3xl font-bold tracking-tight">{playlist.name}</h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenameValue(playlist.name);
+                    setRenaming(true);
+                  }}
+                  className="rounded p-1.5 opacity-60 hover:opacity-100"
+                  title="Rename Playlist"
+                >
+                  <Pencil className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void deletePlaylist(playlist.id)}
+                  className="rounded p-1.5 opacity-60 hover:opacity-100"
+                  title="Delete Playlist"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
+            <p className="text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
+              {tracks.length} {tracks.length === 1 ? "track" : "tracks"} ·{" "}
+              {formatAlbumRuntime(playlist.total_duration_ms)}
+            </p>
+
+            <div className="flex items-center gap-3 pt-2">
+              <button
+                type="button"
+                disabled={tracks.length === 0}
+                onClick={() => void playTracks(tracks, 0, playlist.name, false)}
+                className="inline-flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                <Play className="h-4 w-4 fill-current" />
+                Play
+              </button>
+              <button
+                type="button"
+                disabled={tracks.length === 0}
+                onClick={() => void playTracks(tracks, 0, playlist.name, true)}
+                className="inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium disabled:opacity-40"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <Shuffle className="h-4 w-4" />
+                Shuffle
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {tracks.length === 0 ? (
+          <p className="mt-10 text-sm" style={{ color: "var(--text-secondary)" }}>
+            This playlist is empty. Use the "..." menu on any track to add songs here.
+          </p>
+        ) : (
+          <div className="mt-8 divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+            {tracks.map((track, idx) => {
+              const isCurrent = track.id === currentTrackId;
+              return (
+                <div
+                  key={`${track.id}-${idx}`}
+                  onClick={() => void playTracks(tracks, idx, playlist.name)}
+                  onContextMenu={(e) => openTrackMenu(e, track)}
+                  className="flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-[var(--bg-surface-hover)]"
+                  style={{ backgroundColor: isCurrent ? "var(--accent-soft)" : undefined }}
+                >
+                  <span
+                    className="flex w-6 items-center justify-end text-xs tabular-nums"
+                    style={{ color: isCurrent ? "var(--accent)" : "var(--text-secondary)" }}
+                  >
+                    {isCurrent ? <PlayingIndicator playing={isPlaying} /> : idx + 1}
+                  </span>
+                  <div className="h-9 w-9 shrink-0 overflow-hidden rounded">
+                    <CoverArt hash={track.cover_hash} alt={track.album} size={300} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className="truncate text-sm font-medium"
+                      style={{ color: isCurrent ? "var(--accent)" : undefined }}
+                    >
+                      {track.title}
+                    </p>
+                    <p className="truncate text-xs" style={{ color: "var(--text-secondary)" }}>
+                      {track.artist} · {track.album}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void toggleFavourite(track.id);
+                    }}
+                    className="p-1"
+                  >
+                    <Heart
+                      className="h-4 w-4"
+                      style={{
+                        color: track.is_favourite ? "var(--accent)" : "var(--text-secondary)",
+                        fill: track.is_favourite ? "var(--accent)" : "none",
+                      }}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void removePlaylistTrack(playlist.id, idx);
+                    }}
+                    className="p-1 opacity-60 hover:opacity-100"
+                    title="Remove from Playlist"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                  <span
+                    className="w-12 text-right text-xs tabular-nums"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {formatDurationMs(track.duration_ms)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      <div
+        className="flex shrink-0 items-center justify-between border-b px-8 py-4"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
+        <div className="flex items-baseline gap-3">
+          <h2 className="text-2xl font-bold tracking-tight">Playlists</h2>
+          <span className="text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            {playlists.length}
+          </span>
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!newName.trim()) return;
+            await createPlaylist(newName.trim());
+            setNewName("");
+          }}
+          className="flex items-center gap-2"
+        >
+          <input
+            type="text"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="New playlist name..."
+            className="rounded-lg border px-3 py-1.5 text-xs outline-none"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-subtle)",
+            }}
+          />
+          <button
+            type="submit"
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
+            style={{ backgroundColor: "var(--accent)" }}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Create
+          </button>
+        </form>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-8">
+        {playlists.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-center">
+            <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
+              Create a playlist above or use "..." on any track to start one.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
+            {playlists.map((pl) => (
+              <button
+                key={pl.id}
+                type="button"
+                onClick={() => void openPlaylist(pl.id)}
+                className="group text-left"
+              >
+                <div className="overflow-hidden rounded-lg shadow-sm transition-transform duration-200 group-hover:scale-[1.02]">
+                  <CoverArt hash={pl.cover_hash} alt={pl.name} size={300} />
+                </div>
+                <p className="mt-2 truncate text-sm font-medium">{pl.name}</p>
+                <p className="text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                  {pl.track_count} {pl.track_count === 1 ? "track" : "tracks"}
+                </p>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

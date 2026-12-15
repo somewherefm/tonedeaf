@@ -1,0 +1,405 @@
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+import { create } from "zustand";
+import type {
+  AlbumDetail,
+  AlbumSort,
+  AlbumSummary,
+  AppInfo,
+  ArtistDetail,
+  ArtistSummary,
+  HistoryEntry,
+  HomeFeed,
+  LibraryTrack,
+  LyricsResult,
+  MusicFolder,
+  PlaylistDetail,
+  PlaylistSummary,
+  ScanProgress,
+  ScanSummary,
+  SearchResults,
+  SortDirection,
+  TrackSortField,
+} from "./types";
+
+interface LibraryState {
+  initialized: boolean;
+  coverDir: string;
+  autoRescanOnLaunch: boolean;
+  folders: MusicFolder[];
+  scanning: boolean;
+  scanProgress: ScanProgress | null;
+  lastScanSummary: ScanSummary | null;
+
+  albumSort: AlbumSort;
+  albums: AlbumSummary[];
+  selectedAlbum: AlbumDetail | null;
+
+  artists: ArtistSummary[];
+  selectedArtistId: number | null;
+  selectedArtist: ArtistDetail | null;
+
+  tracks: LibraryTrack[];
+  favourites: LibraryTrack[];
+  trackSortBy: TrackSortField;
+  trackSortDir: SortDirection;
+  homeFeed: HomeFeed | null;
+  history: HistoryEntry[];
+  playlists: PlaylistSummary[];
+  selectedPlaylist: PlaylistDetail | null;
+  searchResults: SearchResults | null;
+
+  init: () => Promise<void>;
+  setAutoRescan: (enabled: boolean) => Promise<void>;
+  addFolderDialog: () => Promise<void>;
+  removeFolder: (folderId: number) => Promise<void>;
+  startScan: () => Promise<void>;
+
+  setAlbumSort: (sort: AlbumSort) => Promise<void>;
+  loadAlbums: () => Promise<void>;
+  openAlbum: (albumId: number) => Promise<void>;
+  closeAlbum: () => void;
+
+  loadArtists: () => Promise<void>;
+  selectArtist: (artistId: number) => Promise<void>;
+
+  loadHomeFeed: () => Promise<void>;
+  setTrackSort: (field: TrackSortField) => Promise<void>;
+  loadTracks: () => Promise<void>;
+  loadFavourites: () => Promise<void>;
+  loadHistory: () => Promise<void>;
+  getLyrics: (trackId: number) => Promise<LyricsResult | null>;
+  fetchOnlineLyrics: (trackId: number) => Promise<LyricsResult | null>;
+
+  loadPlaylists: () => Promise<void>;
+  openPlaylist: (playlistId: number) => Promise<void>;
+  closePlaylist: () => void;
+  createPlaylist: (name: string) => Promise<PlaylistSummary>;
+  renamePlaylist: (playlistId: number, name: string) => Promise<void>;
+  deletePlaylist: (playlistId: number) => Promise<void>;
+  addTrackToPlaylist: (playlistId: number, trackId: number) => Promise<void>;
+  removePlaylistTrack: (playlistId: number, position: number) => Promise<void>;
+
+  toggleFavourite: (trackId: number) => Promise<void>;
+  runSearch: (query: string) => Promise<void>;
+}
+
+let listenersAttached = false;
+
+export function getCoverUrl(coverDir: string, hash: string | null, size: 300 | 800): string | null {
+  if (!coverDir || !hash) return null;
+  const sep = coverDir.includes("\\") ? "\\" : "/";
+  const fullPath = `${coverDir}${sep}${size}${sep}${hash}.webp`;
+  return convertFileSrc(fullPath);
+}
+
+export const useLibraryStore = create<LibraryState>((set, get) => ({
+  initialized: false,
+  coverDir: "",
+  autoRescanOnLaunch: true,
+  folders: [],
+  scanning: false,
+  scanProgress: null,
+  lastScanSummary: null,
+
+  albumSort: "title",
+  albums: [],
+  selectedAlbum: null,
+
+  artists: [],
+  selectedArtistId: null,
+  selectedArtist: null,
+
+  tracks: [],
+  favourites: [],
+  trackSortBy: "title",
+  trackSortDir: "asc",
+  homeFeed: null,
+  history: [],
+  playlists: [],
+  selectedPlaylist: null,
+  searchResults: null,
+
+  init: async () => {
+    if (!listenersAttached) {
+      listenersAttached = true;
+      await listen<ScanProgress>("library:scan_progress", (event) => {
+        set({ scanning: true, scanProgress: event.payload });
+      });
+      await listen<ScanSummary>("library:updated", async (event) => {
+        set({ scanning: false, scanProgress: null, lastScanSummary: event.payload });
+        await Promise.all([
+          get().loadHomeFeed(),
+          get().loadAlbums(),
+          get().loadArtists(),
+          get().loadTracks(),
+          get().loadFavourites(),
+          get().loadPlaylists(),
+          get().loadHistory(),
+        ]);
+      });
+      await listen<string>("library:scan_error", () => {
+        set({ scanning: false, scanProgress: null });
+      });
+      await listen<number>("history:updated", () => {
+        void get().loadHistory();
+        void get().loadHomeFeed();
+      });
+    }
+
+    const [info, folders] = await Promise.all([
+      invoke<AppInfo>("get_app_info"),
+      invoke<MusicFolder[]>("cmd_list_folders"),
+    ]);
+
+    set({
+      initialized: true,
+      coverDir: info.cover_dir,
+      autoRescanOnLaunch: info.auto_rescan_on_launch,
+      folders,
+    });
+
+    await Promise.all([
+      get().loadHomeFeed(),
+      get().loadAlbums(),
+      get().loadArtists(),
+      get().loadTracks(),
+      get().loadFavourites(),
+      get().loadPlaylists(),
+      get().loadHistory(),
+    ]);
+  },
+
+  setAutoRescan: async (enabled) => {
+    await invoke("set_auto_rescan", { enabled });
+    set({ autoRescanOnLaunch: enabled });
+  },
+
+  addFolderDialog: async () => {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "Select Music Folder",
+    });
+    if (typeof selected !== "string" || !selected) return;
+    await invoke<MusicFolder>("cmd_add_folder", { path: selected });
+    const folders = await invoke<MusicFolder[]>("cmd_list_folders");
+    set({ folders });
+    await get().startScan();
+  },
+
+  removeFolder: async (folderId) => {
+    await invoke("cmd_remove_folder", { folderId });
+    const folders = await invoke<MusicFolder[]>("cmd_list_folders");
+    set({ folders, selectedAlbum: null, selectedArtist: null });
+    await Promise.all([
+      get().loadHomeFeed(),
+      get().loadAlbums(),
+      get().loadArtists(),
+      get().loadTracks(),
+      get().loadFavourites(),
+      get().loadPlaylists(),
+      get().loadHistory(),
+    ]);
+  },
+
+  startScan: async () => {
+    const started = await invoke<boolean>("cmd_start_scan");
+    if (started) {
+      set({ scanning: true });
+    }
+  },
+
+  setAlbumSort: async (sort) => {
+    set({ albumSort: sort });
+    await get().loadAlbums();
+  },
+
+  loadAlbums: async () => {
+    const albums = await invoke<AlbumSummary[]>("cmd_get_albums", {
+      offset: 0,
+      limit: 5000,
+      sort: get().albumSort,
+    });
+    set({ albums });
+  },
+
+  openAlbum: async (albumId) => {
+    const detail = await invoke<AlbumDetail | null>("cmd_get_album_detail", { albumId });
+    set({ selectedAlbum: detail });
+  },
+
+  closeAlbum: () => set({ selectedAlbum: null }),
+
+  loadArtists: async () => {
+    const artists = await invoke<ArtistSummary[]>("cmd_get_artists", {
+      offset: 0,
+      limit: 5000,
+    });
+    set({ artists });
+    const currentId = get().selectedArtistId;
+    if (artists.length > 0 && (currentId === null || !artists.some((a) => a.id === currentId))) {
+      await get().selectArtist(artists[0].id);
+    } else if (artists.length === 0) {
+      set({ selectedArtistId: null, selectedArtist: null });
+    }
+  },
+
+  selectArtist: async (artistId) => {
+    set({ selectedArtistId: artistId });
+    const detail = await invoke<ArtistDetail | null>("cmd_get_artist_detail", { artistId });
+    set({ selectedArtist: detail });
+  },
+
+  loadHomeFeed: async () => {
+    const homeFeed = await invoke<HomeFeed>("cmd_get_home_feed");
+    set({ homeFeed });
+  },
+
+  setTrackSort: async (field) => {
+    const { trackSortBy, trackSortDir } = get();
+    const nextDir: SortDirection =
+      trackSortBy === field
+        ? trackSortDir === "asc"
+          ? "desc"
+          : "asc"
+        : field === "play_count" || field === "duration"
+        ? "desc"
+        : "asc";
+    set({ trackSortBy: field, trackSortDir: nextDir });
+    await Promise.all([get().loadTracks(), get().loadFavourites()]);
+  },
+
+  loadTracks: async () => {
+    const { trackSortBy, trackSortDir } = get();
+    const tracks = await invoke<LibraryTrack[]>("cmd_get_tracks", {
+      offset: 0,
+      limit: 20000,
+      onlyFavourites: false,
+      sortBy: trackSortBy,
+      sortDir: trackSortDir,
+    });
+    set({ tracks });
+  },
+
+  loadFavourites: async () => {
+    const { trackSortBy, trackSortDir } = get();
+    const favourites = await invoke<LibraryTrack[]>("cmd_get_tracks", {
+      offset: 0,
+      limit: 20000,
+      onlyFavourites: true,
+      sortBy: trackSortBy,
+      sortDir: trackSortDir,
+    });
+    set({ favourites });
+  },
+
+  getLyrics: async (trackId) => {
+    return invoke<LyricsResult | null>("cmd_get_lyrics", { trackId });
+  },
+
+  fetchOnlineLyrics: async (trackId) => {
+    return invoke<LyricsResult | null>("cmd_fetch_online_lyrics", { trackId });
+  },
+
+  loadHistory: async () => {
+    const history = await invoke<HistoryEntry[]>("cmd_get_history", { limit: 100 });
+    set({ history });
+  },
+
+  loadPlaylists: async () => {
+    const playlists = await invoke<PlaylistSummary[]>("cmd_list_playlists");
+    set({ playlists });
+  },
+
+  openPlaylist: async (playlistId) => {
+    const detail = await invoke<PlaylistDetail | null>("cmd_get_playlist_detail", {
+      playlistId,
+    });
+    set({ selectedPlaylist: detail });
+  },
+
+  closePlaylist: () => set({ selectedPlaylist: null }),
+
+  createPlaylist: async (name) => {
+    const created = await invoke<PlaylistSummary>("cmd_create_playlist", { name });
+    await get().loadPlaylists();
+    return created;
+  },
+
+  renamePlaylist: async (playlistId, name) => {
+    await invoke("cmd_rename_playlist", { playlistId, name });
+    await get().loadPlaylists();
+    if (get().selectedPlaylist?.playlist.id === playlistId) {
+      await get().openPlaylist(playlistId);
+    }
+  },
+
+  deletePlaylist: async (playlistId) => {
+    await invoke("cmd_delete_playlist", { playlistId });
+    if (get().selectedPlaylist?.playlist.id === playlistId) {
+      set({ selectedPlaylist: null });
+    }
+    await get().loadPlaylists();
+  },
+
+  addTrackToPlaylist: async (playlistId, trackId) => {
+    await invoke("cmd_add_tracks_to_playlist", { playlistId, trackIds: [trackId] });
+    await get().loadPlaylists();
+    if (get().selectedPlaylist?.playlist.id === playlistId) {
+      await get().openPlaylist(playlistId);
+    }
+  },
+
+  removePlaylistTrack: async (playlistId, position) => {
+    await invoke("cmd_remove_playlist_track", { playlistId, position });
+    await get().loadPlaylists();
+    if (get().selectedPlaylist?.playlist.id === playlistId) {
+      await get().openPlaylist(playlistId);
+    }
+  },
+
+  toggleFavourite: async (trackId) => {
+    const nextFav = await invoke<boolean>("cmd_toggle_favourite", { trackId });
+    const patch = (list: LibraryTrack[]) =>
+      list.map((t) => (t.id === trackId ? { ...t, is_favourite: nextFav } : t));
+
+    set((s) => ({
+      tracks: patch(s.tracks),
+      selectedAlbum: s.selectedAlbum
+        ? { ...s.selectedAlbum, tracks: patch(s.selectedAlbum.tracks) }
+        : null,
+      selectedArtist: s.selectedArtist
+        ? { ...s.selectedArtist, tracks: patch(s.selectedArtist.tracks) }
+        : null,
+      selectedPlaylist: s.selectedPlaylist
+        ? { ...s.selectedPlaylist, tracks: patch(s.selectedPlaylist.tracks) }
+        : null,
+      searchResults: s.searchResults
+        ? { ...s.searchResults, tracks: patch(s.searchResults.tracks) }
+        : null,
+      homeFeed: s.homeFeed
+        ? {
+            ...s.homeFeed,
+            recently_played_tracks: patch(s.homeFeed.recently_played_tracks),
+            most_played_tracks: patch(s.homeFeed.most_played_tracks),
+          }
+        : null,
+    }));
+    await Promise.all([get().loadFavourites(), get().loadHistory()]);
+  },
+
+  runSearch: async (query) => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      set({ searchResults: null });
+      return;
+    }
+    const results = await invoke<SearchResults>("cmd_search_library", {
+      query: trimmed,
+      limit: 40,
+    });
+    set({ searchResults: results });
+  },
+}));

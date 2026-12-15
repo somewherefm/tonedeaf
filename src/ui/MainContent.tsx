@@ -1,0 +1,54 @@
+import { useLibraryStore } from "../core/libraryStore";
+import { usePlayerStore } from "../core/playerStore";
+import { AlbumDetail } from "./AlbumDetail";
+import { AlbumGrid } from "./AlbumGrid";
+import { ArtistView } from "./ArtistView";
+import { HistoryView } from "./HistoryView";
+import { HomeView } from "./HomeView";
+import { PlaylistsView } from "./PlaylistsView";
+import { SearchView } from "./SearchView";
+import { SettingsView } from "./SettingsView";
+import { TrackTable } from "./TrackTable";
+
+export function MainContent() {
+  const activeSection = usePlayerStore((s) => s.activeSection);
+  const searchQuery = usePlayerStore((s) => s.searchQuery);
+  const selectedAlbum = useLibraryStore((s) => s.selectedAlbum);
+  const tracks = useLibraryStore((s) => s.tracks);
+  const favourites = useLibraryStore((s) => s.favourites);
+
+  if (searchQuery.trim().length > 0) {
+    return <SearchView query={searchQuery.trim()} />;
+  }
+
+  switch (activeSection) {
+    case "home":
+      return <HomeView />;
+    case "albums":
+      return selectedAlbum ? <AlbumDetail /> : <AlbumGrid />;
+    case "artists":
+      return <ArtistView />;
+    case "tracks":
+      return (
+        <TrackTable
+          title="Tracks"
+          tracks={tracks}
+          emptyMessage="No tracks indexed yet. Add a music folder in Settings."
+        />
+      );
+    case "favourites":
+      return (
+        <TrackTable
+          title="Favourites"
+          tracks={favourites}
+          emptyMessage="Click the heart icon on any track to add it to Favourites."
+        />
+      );
+    case "history":
+      return <HistoryView />;
+    case "playlists":
+      return <PlaylistsView />;
+    case "settings":
+      return <SettingsView />;
+  }
+}

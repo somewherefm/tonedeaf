@@ -1,0 +1,24 @@
+[package]
+name = "tonedeaf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "tonedeaf_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+raw-window-handle = "0.6"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
+serde.workspace = true
+serde_json.workspace = true
+rusqlite = { version = "0.35", features = ["bundled"] }
+tonedeaf-core = { path = "../crates/core" }
+tonedeaf-audio-rust = { path = "../crates/audio_rust" }
+tonedeaf-platform-windows = { path = "../crates/platform_windows" }

@@ -1,0 +1,224 @@
+@import "tailwindcss";
+
+/*
+ * Two-axis theme system (every built-in palette ships paired Light & Dark variants):
+ * 1. data-mode: "light" | "dark"
+ * 2. data-palette: "clean" | "rose-pine" | "catppuccin" | "gruvbox" | "tokyo-night"
+ */
+
+:root,
+[data-mode="light"][data-palette="clean"] {
+  --bg-canvas: #f3f3f6;
+  --bg-sidebar: #e9e9ee;
+  --bg-surface: #f8f8fa;
+  --bg-surface-hover: #e4e4ea;
+  --border-subtle: rgba(20, 20, 28, 0.08);
+  --text-primary: #1d1d1f;
+  --text-secondary: #5e606b;
+  --accent: #e11d48;
+  --accent-soft: rgba(225, 29, 72, 0.12);
+}
+
+[data-mode="dark"][data-palette="clean"] {
+  --bg-canvas: #121214;
+  --bg-sidebar: #18181b;
+  --bg-surface: #1e1e22;
+  --bg-surface-hover: #27272c;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --text-primary: #f4f4f6;
+  --text-secondary: #9a9aa6;
+  --accent: #fb7185;
+  --accent-soft: rgba(251, 113, 133, 0.14);
+}
+
+/* Rose Pine Dawn (Light) / Rose Pine (Dark) */
+[data-mode="light"][data-palette="rose-pine"] {
+  --bg-canvas: #faf4ed;
+  --bg-sidebar: #fffaf3;
+  --bg-surface: #f2e9e1;
+  --bg-surface-hover: #dfdad9;
+  --border-subtle: rgba(87, 82, 121, 0.12);
+  --text-primary: #575279;
+  --text-secondary: #797593;
+  --accent: #d7827e;
+  --accent-soft: rgba(215, 130, 126, 0.16);
+}
+
+[data-mode="dark"][data-palette="rose-pine"] {
+  --bg-canvas: #191724;
+  --bg-sidebar: #1f1d2e;
+  --bg-surface: #26233a;
+  --bg-surface-hover: #312d49;
+  --border-subtle: rgba(224, 222, 244, 0.1);
+  --text-primary: #e0def4;
+  --text-secondary: #908caa;
+  --accent: #ebbcba;
+  --accent-soft: rgba(235, 188, 186, 0.16);
+}
+
+/* Catppuccin Latte (Light) / Mocha (Dark) */
+[data-mode="light"][data-palette="catppuccin"] {
+  --bg-canvas: #eff1f5;
+  --bg-sidebar: #e6e9ef;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #dce0e8;
+  --border-subtle: rgba(76, 79, 105, 0.1);
+  --text-primary: #4c4f69;
+  --text-secondary: #6c6f85;
+  --accent: #8839ef;
+  --accent-soft: rgba(136, 57, 239, 0.12);
+}
+
+[data-mode="dark"][data-palette="catppuccin"] {
+  --bg-canvas: #1e1e2e;
+  --bg-sidebar: #181825;
+  --bg-surface: #252538;
+  --bg-surface-hover: #313244;
+  --border-subtle: rgba(205, 214, 244, 0.09);
+  --text-primary: #cdd6f4;
+  --text-secondary: #a6adc8;
+  --accent: #cba6f7;
+  --accent-soft: rgba(203, 166, 247, 0.15);
+}
+
+/* Gruvbox Light / Dark */
+[data-mode="light"][data-palette="gruvbox"] {
+  --bg-canvas: #fbf1c7;
+  --bg-sidebar: #f2e5bc;
+  --bg-surface: #f9f5d7;
+  --bg-surface-hover: #ebdbb2;
+  --border-subtle: rgba(60, 56, 54, 0.12);
+  --text-primary: #3c3836;
+  --text-secondary: #7c6f64;
+  --accent: #98971a;
+  --accent-soft: rgba(152, 151, 26, 0.14);
+}
+
+[data-mode="dark"][data-palette="gruvbox"] {
+  --bg-canvas: #1d2021;
+  --bg-sidebar: #282828;
+  --bg-surface: #32302f;
+  --bg-surface-hover: #3c3836;
+  --border-subtle: rgba(235, 219, 178, 0.1);
+  --text-primary: #ebdbb2;
+  --text-secondary: #bdae93;
+  --accent: #b8bb26;
+  --accent-soft: rgba(184, 187, 38, 0.16);
+}
+
+/* Tokyo Night Day (Light) / Night (Dark) */
+[data-mode="light"][data-palette="tokyo-night"] {
+  --bg-canvas: #e1e2e7;
+  --bg-sidebar: #d5d6db;
+  --bg-surface: #eceef2;
+  --bg-surface-hover: #c8cad2;
+  --border-subtle: rgba(55, 96, 191, 0.12);
+  --text-primary: #3760bf;
+  --text-secondary: #6172b0;
+  --accent: #587539;
+  --accent-soft: rgba(88, 117, 57, 0.14);
+}
+
+[data-mode="dark"][data-palette="tokyo-night"] {
+  --bg-canvas: #1a1b26;
+  --bg-sidebar: #16161e;
+  --bg-surface: #24283b;
+  --bg-surface-hover: #2f3549;
+  --border-subtle: rgba(192, 202, 245, 0.09);
+  --text-primary: #c0caf5;
+  --text-secondary: #7aa2f7;
+  --accent: #9ece6a;
+  --accent-soft: rgba(158, 206, 106, 0.15);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes eq-bar {
+  0%, 100% {
+    transform: scaleY(0.26);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes panel-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-panel-in {
+  animation: panel-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-drawer-in {
+  animation: slide-in-right 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.eq-bar {
+  transform-origin: bottom;
+  animation: eq-bar 0.85s ease-in-out infinite;
+}
+
+/* Custom sleek scrollbars for WebView2 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-secondary);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "tonedeaf-platform-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tonedeaf-core = { path = "../core" }
+walkdir = "2.5"
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+windows-core = "0.62"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Foundation",
+    "Media",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+]

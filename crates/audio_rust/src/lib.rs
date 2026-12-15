@@ -1,0 +1,1057 @@
+mod decoder;
+mod dsp;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{Device, SampleFormat, Stream, StreamConfig};
+use decoder::OpenedDecoder;
+use dsp::{compute_replaygain_linear, soft_limit, StereoEqualizer};
+use rubato::{
+    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use tonedeaf_core::traits::{
+    AudioDeviceInfo, CoreError, PlaybackStateSnapshot, PlaybackStatus,
+};
+use tonedeaf_core::AudioBackend;
+
+#[derive(Debug, Clone, Copy)]
+struct StereoFrame {
+    gen_id: u64,
+    track_seq: u64,
+    l: f32,
+    r: f32,
+}
+
+#[derive(Debug, Clone)]
+struct TrackMetaEntry {
+    seq: u64,
+    uri: String,
+    duration_ms: u64,
+}
+
+enum EngineCommand {
+    PlayUri { uri: String, gen_id: u64, seq: u64 },
+    QueueNext { uri: Option<String> },
+    Pause,
+    Resume,
+    Stop { gen_id: u64 },
+    SeekMs { position_ms: u64, gen_id: u64 },
+    SelectDevice { device_id: Option<String> },
+    Shutdown,
+}
+
+struct SharedAudioState {
+    status: AtomicU8,
+    generation: AtomicU64,
+    next_track_seq: AtomicU64,
+    playing_track_seq: AtomicU64,
+    gapless_transitions: AtomicU64,
+    played_frames: AtomicU64,
+    device_sample_rate: AtomicU32,
+    volume_bits: AtomicU32,
+    active_rg_bits: AtomicU32,
+    next_rg_bits: AtomicU32,
+    eq_enabled: AtomicBool,
+    eq_generation: AtomicU64,
+    eq_gains_bits: [AtomicU32; 10],
+    eof_reached: AtomicBool,
+    device_lost: AtomicBool,
+    track_meta_queue: Mutex<VecDeque<TrackMetaEntry>>,
+}
+
+impl SharedAudioState {
+    fn status_enum(&self) -> PlaybackStatus {
+        match self.status.load(Ordering::Acquire) {
+            1 => PlaybackStatus::Playing,
+            2 => PlaybackStatus::Paused,
+            _ => PlaybackStatus::Stopped,
+        }
+    }
+
+    fn set_status(&self, status: PlaybackStatus) {
+        let val = match status {
+            PlaybackStatus::Stopped => 0,
+            PlaybackStatus::Playing => 1,
+            PlaybackStatus::Paused => 2,
+        };
+        self.status.store(val, Ordering::Release);
+    }
+
+    fn push_track_meta(&self, seq: u64, uri: String, duration_ms: u64) {
+        if let Ok(mut q) = self.track_meta_queue.lock() {
+            q.push_back(TrackMetaEntry {
+                seq,
+                uri,
+                duration_ms,
+            });
+            while q.len() > 8 {
+                q.pop_front();
+            }
+        }
+    }
+
+    fn clear_and_set_track_meta(&self, seq: u64, uri: String, duration_ms: u64) {
+        if let Ok(mut q) = self.track_meta_queue.lock() {
+            q.clear();
+            q.push_back(TrackMetaEntry {
+                seq,
+                uri,
+                duration_ms,
+            });
+        }
+    }
+
+    fn active_track_meta(&self) -> Option<TrackMetaEntry> {
+        let seq = self.playing_track_seq.load(Ordering::Acquire);
+        let q = self.track_meta_queue.lock().ok()?;
+        q.iter()
+            .rev()
+            .find(|e| e.seq == seq)
+            .or_else(|| q.back())
+            .cloned()
+    }
+}
+
+/// Rust-first audio playback engine (Symphonia + opus-decoder + rubato + CPAL)
+/// with sample-accurate gapless handoff and device hotplug recovery.
+pub struct RustAudioEngine {
+    tx: Sender<EngineCommand>,
+    shared: Arc<SharedAudioState>,
+}
+
+impl Default for RustAudioEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RustAudioEngine {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        let shared = Arc::new(SharedAudioState {
+            status: AtomicU8::new(0),
+            generation: AtomicU64::new(1),
+            next_track_seq: AtomicU64::new(1),
+            playing_track_seq: AtomicU64::new(1),
+            gapless_transitions: AtomicU64::new(0),
+            played_frames: AtomicU64::new(0),
+            device_sample_rate: AtomicU32::new(48_000),
+            volume_bits: AtomicU32::new(0.8f32.to_bits()),
+            active_rg_bits: AtomicU32::new(1.0f32.to_bits()),
+            next_rg_bits: AtomicU32::new(1.0f32.to_bits()),
+            eq_enabled: AtomicBool::new(false),
+            eq_generation: AtomicU64::new(1),
+            eq_gains_bits: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
+            eof_reached: AtomicBool::new(false),
+            device_lost: AtomicBool::new(false),
+            track_meta_queue: Mutex::new(VecDeque::new()),
+        });
+
+        let shared_clone = Arc::clone(&shared);
+        thread::Builder::new()
+            .name("tonedeaf-audio-decode".into())
+            .spawn(move || decode_worker(rx, shared_clone))
+            .expect("failed to spawn audio decode thread");
+
+        Self { tx, shared }
+    }
+
+    /// Monotonically increasing counter incremented whenever a pre-queued gapless track begins playing.
+    pub fn gapless_transition_count(&self) -> u64 {
+        self.shared.gapless_transitions.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for RustAudioEngine {
+    fn drop(&mut self) {
+        let _ = self.tx.send(EngineCommand::Shutdown);
+    }
+}
+
+impl AudioBackend for RustAudioEngine {
+    fn play_uri(&self, uri: &str) -> Result<(), CoreError> {
+        let gen_id = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let seq = self.shared.next_track_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        self.shared.playing_track_seq.store(seq, Ordering::Release);
+        self.shared.clear_and_set_track_meta(seq, uri.to_string(), 0);
+        self.shared.played_frames.store(0, Ordering::Release);
+        self.shared.eof_reached.store(false, Ordering::Release);
+        self.shared.set_status(PlaybackStatus::Playing);
+        self.tx
+            .send(EngineCommand::PlayUri {
+                uri: uri.to_string(),
+                gen_id,
+                seq,
+            })
+            .map_err(|e| CoreError::Audio(format!("audio command channel closed: {e}")))
+    }
+
+    fn queue_next_uri(&self, uri: Option<&str>) -> Result<(), CoreError> {
+        self.tx
+            .send(EngineCommand::QueueNext {
+                uri: uri.map(str::to_string),
+            })
+            .map_err(|e| CoreError::Audio(format!("audio command channel closed: {e}")))
+    }
+
+    fn pause(&self) -> Result<(), CoreError> {
+        if self.shared.status_enum() == PlaybackStatus::Playing {
+            self.shared.set_status(PlaybackStatus::Paused);
+            let _ = self.tx.send(EngineCommand::Pause);
+        }
+        Ok(())
+    }
+
+    fn resume(&self) -> Result<(), CoreError> {
+        if self.shared.status_enum() == PlaybackStatus::Paused {
+            self.shared.set_status(PlaybackStatus::Playing);
+            let _ = self.tx.send(EngineCommand::Resume);
+        }
+        Ok(())
+    }
+
+    fn stop(&self) -> Result<(), CoreError> {
+        let gen_id = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.shared.set_status(PlaybackStatus::Stopped);
+        self.shared.played_frames.store(0, Ordering::Release);
+        if let Ok(mut q) = self.shared.track_meta_queue.lock() {
+            q.clear();
+        }
+        let _ = self.tx.send(EngineCommand::Stop { gen_id });
+        Ok(())
+    }
+
+    fn seek_ms(&self, position_ms: u64) -> Result<(), CoreError> {
+        let gen_id = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let sr = self.shared.device_sample_rate.load(Ordering::Acquire).max(1) as u64;
+        let target_frames = (position_ms * sr) / 1000;
+        self.shared
+            .played_frames
+            .store(target_frames, Ordering::Release);
+        self.shared.eof_reached.store(false, Ordering::Release);
+        self.tx
+            .send(EngineCommand::SeekMs {
+                position_ms,
+                gen_id,
+            })
+            .map_err(|e| CoreError::Audio(format!("audio command channel closed: {e}")))
+    }
+
+    fn set_volume(&self, volume: f32) -> Result<(), CoreError> {
+        let clamped = volume.clamp(0.0, 1.0);
+        self.shared
+            .volume_bits
+            .store(clamped.to_bits(), Ordering::Release);
+        Ok(())
+    }
+
+    fn set_replaygain_db(&self, gain_db: f32, peak: Option<f32>) -> Result<(), CoreError> {
+        let linear = compute_replaygain_linear(gain_db, peak);
+        self.shared
+            .active_rg_bits
+            .store(linear.to_bits(), Ordering::Release);
+        Ok(())
+    }
+
+    fn set_next_replaygain_db(&self, gain_db: f32, peak: Option<f32>) -> Result<(), CoreError> {
+        let linear = compute_replaygain_linear(gain_db, peak);
+        self.shared
+            .next_rg_bits
+            .store(linear.to_bits(), Ordering::Release);
+        Ok(())
+    }
+
+    fn set_eq_enabled(&self, enabled: bool) -> Result<(), CoreError> {
+        self.shared.eq_enabled.store(enabled, Ordering::Release);
+        self.shared.eq_generation.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    fn set_eq_bands(&self, gains_db: &[f32; 10]) -> Result<(), CoreError> {
+        for (i, &g) in gains_db.iter().enumerate() {
+            self.shared.eq_gains_bits[i].store(g.clamp(-12.0, 12.0).to_bits(), Ordering::Release);
+        }
+        self.shared.eq_generation.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    fn list_output_devices(&self) -> Result<Vec<AudioDeviceInfo>, CoreError> {
+        let host = cpal::default_host();
+        let default_name = host.default_output_device().and_then(|d| d.name().ok());
+        let devices = host
+            .output_devices()
+            .map_err(|e| CoreError::Audio(format!("device enumeration failed: {e}")))?;
+
+        let mut out = Vec::new();
+        for dev in devices {
+            if let Ok(name) = dev.name() {
+                let is_default = default_name.as_deref() == Some(name.as_str());
+                out.push(AudioDeviceInfo {
+                    id: name.clone(),
+                    name,
+                    is_default,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn select_output_device(&self, device_id: Option<&str>) -> Result<(), CoreError> {
+        self.tx
+            .send(EngineCommand::SelectDevice {
+                device_id: device_id.map(str::to_string),
+            })
+            .map_err(|e| CoreError::Audio(format!("audio command channel closed: {e}")))
+    }
+
+    fn gapless_transition_count(&self) -> u64 {
+        self.shared.gapless_transitions.load(Ordering::Acquire)
+    }
+
+    fn state(&self) -> PlaybackStateSnapshot {
+        let sr = self.shared.device_sample_rate.load(Ordering::Acquire).max(1) as u64;
+        let frames = self.shared.played_frames.load(Ordering::Acquire);
+        let meta = self.shared.active_track_meta();
+        let duration_ms = meta.as_ref().map(|m| m.duration_ms).unwrap_or(0);
+        let pos_ms = ((frames * 1000) / sr).min(if duration_ms > 0 { duration_ms } else { u64::MAX });
+        PlaybackStateSnapshot {
+            status: self.shared.status_enum(),
+            current_uri: meta.map(|m| m.uri),
+            position_ms: pos_ms,
+            duration_ms,
+            volume: f32::from_bits(self.shared.volume_bits.load(Ordering::Acquire)),
+        }
+    }
+}
+
+struct OutputPipeline {
+    _stream: Stream,
+    device_name: String,
+    sample_rate: u32,
+    producer: rtrb::Producer<StereoFrame>,
+}
+
+fn build_cpal_output(
+    device_name: Option<&str>,
+    shared: Arc<SharedAudioState>,
+) -> Result<OutputPipeline, CoreError> {
+    let host = cpal::default_host();
+    let device: Device = match device_name {
+        Some(target) => host
+            .output_devices()
+            .map_err(|e| CoreError::Audio(format!("failed to list output devices: {e}")))?
+            .find(|d| d.name().ok().as_deref() == Some(target))
+            .or_else(|| host.default_output_device()),
+        None => host.default_output_device(),
+    }
+    .ok_or_else(|| CoreError::Audio("no audio output device available".into()))?;
+
+    let actual_name = device.name().unwrap_or_else(|_| "Default Device".into());
+    let default_cfg = device
+        .default_output_config()
+        .map_err(|e| CoreError::Audio(format!("no default output config: {e}")))?;
+
+    let sample_rate = default_cfg.sample_rate().0;
+    let out_channels = default_cfg.channels().max(1) as usize;
+    let stream_cfg = StreamConfig {
+        channels: default_cfg.channels(),
+        sample_rate: default_cfg.sample_rate(),
+        buffer_size: cpal::BufferSize::Default,
+    };
+
+    let prev_sr = shared
+        .device_sample_rate
+        .swap(sample_rate, Ordering::AcqRel);
+    if prev_sr > 0 && prev_sr != sample_rate {
+        let prev_frames = shared.played_frames.load(Ordering::Acquire);
+        let scaled = (prev_frames * sample_rate as u64) / prev_sr as u64;
+        shared.played_frames.store(scaled, Ordering::Release);
+    }
+
+    let ring_capacity = (sample_rate as usize) * 2;
+    let (producer, mut consumer) = rtrb::RingBuffer::<StereoFrame>::new(ring_capacity);
+
+    let err_shared = Arc::clone(&shared);
+    let err_fn = move |err| {
+        eprintln!("CPAL stream error (marking device lost for recovery): {err}");
+        err_shared.device_lost.store(true, Ordering::Release);
+    };
+
+    let cb_shared = Arc::clone(&shared);
+    let ramp_step = 1.0f32 / ((sample_rate as f32 * 0.005).max(32.0));
+    let mut current_gain = 0.0f32;
+    let mut current_rg = f32::from_bits(shared.active_rg_bits.load(Ordering::Acquire));
+    let mut last_gen = 0u64;
+    let mut cb_track_seq = shared.playing_track_seq.load(Ordering::Acquire);
+    let mut eq = StereoEqualizer::new(sample_rate);
+    let mut last_eq_gen = 0u64;
+
+    let stream = match default_cfg.sample_format() {
+        SampleFormat::F32 => device.build_output_stream(
+            &stream_cfg,
+            move |data: &mut [f32], _| {
+                fill_output_f32(
+                    data,
+                    out_channels,
+                    &mut consumer,
+                    &cb_shared,
+                    ramp_step,
+                    &mut current_gain,
+                    &mut current_rg,
+                    &mut last_gen,
+                    &mut cb_track_seq,
+                    &mut eq,
+                    &mut last_eq_gen,
+                );
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::I16 => device.build_output_stream(
+            &stream_cfg,
+            move |data: &mut [i16], _| {
+                let mut f32_buf = vec![0.0f32; data.len()];
+                fill_output_f32(
+                    &mut f32_buf,
+                    out_channels,
+                    &mut consumer,
+                    &cb_shared,
+                    ramp_step,
+                    &mut current_gain,
+                    &mut current_rg,
+                    &mut last_gen,
+                    &mut cb_track_seq,
+                    &mut eq,
+                    &mut last_eq_gen,
+                );
+                for (dst, src) in data.iter_mut().zip(f32_buf.iter()) {
+                    *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                }
+            },
+            err_fn,
+            None,
+        ),
+        other => {
+            return Err(CoreError::Audio(format!(
+                "unsupported output sample format: {other:?}"
+            )));
+        }
+    }
+    .map_err(|e| CoreError::Audio(format!("failed to build output stream: {e}")))?;
+
+    stream
+        .play()
+        .map_err(|e| CoreError::Audio(format!("failed to start audio stream: {e}")))?;
+
+    Ok(OutputPipeline {
+        _stream: stream,
+        device_name: actual_name,
+        sample_rate,
+        producer,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_output_f32(
+    data: &mut [f32],
+    out_channels: usize,
+    consumer: &mut rtrb::Consumer<StereoFrame>,
+    shared: &SharedAudioState,
+    ramp_step: f32,
+    current_gain: &mut f32,
+    current_rg: &mut f32,
+    last_gen: &mut u64,
+    cb_track_seq: &mut u64,
+    eq: &mut StereoEqualizer,
+    last_eq_gen: &mut u64,
+) {
+    let eq_gen = shared.eq_generation.load(Ordering::Acquire);
+    if eq_gen != *last_eq_gen {
+        *last_eq_gen = eq_gen;
+        let enabled = shared.eq_enabled.load(Ordering::Acquire);
+        let gains: [f32; 10] = std::array::from_fn(|i| {
+            f32::from_bits(shared.eq_gains_bits[i].load(Ordering::Acquire))
+        });
+        eq.update_gains(enabled, &gains);
+    }
+
+    let active_gen = shared.generation.load(Ordering::Acquire);
+    if active_gen != *last_gen {
+        *last_gen = active_gen;
+        *current_gain = 0.0;
+        *current_rg = f32::from_bits(shared.active_rg_bits.load(Ordering::Acquire));
+        *cb_track_seq = shared.playing_track_seq.load(Ordering::Acquire);
+        while let Ok(peek) = consumer.peek() {
+            if peek.gen_id != active_gen {
+                let _ = consumer.pop();
+            } else {
+                break;
+            }
+        }
+    }
+
+    let status = shared.status_enum();
+    let target_vol = if status == PlaybackStatus::Playing {
+        f32::from_bits(shared.volume_bits.load(Ordering::Acquire))
+    } else {
+        0.0
+    };
+
+    let mut frames_in_current_track = 0u64;
+    for out_frame in data.chunks_exact_mut(out_channels) {
+        if *current_gain < target_vol {
+            *current_gain = (*current_gain + ramp_step).min(target_vol);
+        } else if *current_gain > target_vol {
+            *current_gain = (*current_gain - ramp_step).max(target_vol);
+        }
+
+        let target_rg = f32::from_bits(shared.active_rg_bits.load(Ordering::Acquire));
+        if *current_rg < target_rg {
+            *current_rg = (*current_rg + ramp_step).min(target_rg);
+        } else if *current_rg > target_rg {
+            *current_rg = (*current_rg - ramp_step).max(target_rg);
+        }
+
+        let should_pull = status == PlaybackStatus::Playing || *current_gain > 0.0005;
+        let sample = if should_pull {
+            let mut popped = None;
+            while let Ok(frame) = consumer.pop() {
+                if frame.gen_id == active_gen {
+                    popped = Some(frame);
+                    break;
+                }
+            }
+            if let Some(frame) = popped {
+                if frame.track_seq != *cb_track_seq {
+                    // Gapless handoff: promote pre-staged ReplayGain for Track B
+                    *cb_track_seq = frame.track_seq;
+                    frames_in_current_track = 0;
+                    let next_rg = shared.next_rg_bits.load(Ordering::Acquire);
+                    shared.active_rg_bits.store(next_rg, Ordering::Release);
+                    shared.played_frames.store(0, Ordering::Release);
+                    shared
+                        .playing_track_seq
+                        .store(frame.track_seq, Ordering::Release);
+                    shared.gapless_transitions.fetch_add(1, Ordering::AcqRel);
+                }
+                if status == PlaybackStatus::Playing {
+                    frames_in_current_track += 1;
+                }
+                let rg_l = frame.l * *current_rg;
+                let rg_r = frame.r * *current_rg;
+                let [eq_l, eq_r] = eq.process_stereo(rg_l, rg_r);
+                [
+                    soft_limit(eq_l * *current_gain),
+                    soft_limit(eq_r * *current_gain),
+                ]
+            } else {
+                [0.0, 0.0]
+            }
+        } else {
+            [0.0, 0.0]
+        };
+
+        match out_channels {
+            1 => out_frame[0] = (sample[0] + sample[1]) * 0.5,
+            2 => {
+                out_frame[0] = sample[0];
+                out_frame[1] = sample[1];
+            }
+            _ => {
+                out_frame[0] = sample[0];
+                out_frame[1] = sample[1];
+                for ch in out_frame.iter_mut().skip(2) {
+                    *ch = 0.0;
+                }
+            }
+        }
+    }
+
+    if frames_in_current_track > 0 {
+        shared
+            .played_frames
+            .fetch_add(frames_in_current_track, Ordering::AcqRel);
+    }
+
+    if status == PlaybackStatus::Playing
+        && shared.eof_reached.load(Ordering::Acquire)
+        && consumer.slots() == 0
+    {
+        shared.set_status(PlaybackStatus::Stopped);
+    }
+}
+
+struct ResamplerState {
+    resampler: SincFixedIn<f32>,
+    src_rate: u32,
+    dst_rate: u32,
+    in_left: Vec<f32>,
+    in_right: Vec<f32>,
+    out_buf: Vec<Vec<f32>>,
+    chunk_size: usize,
+}
+
+impl ResamplerState {
+    fn new(src_rate: u32, dst_rate: u32) -> Result<Self, CoreError> {
+        let ratio = dst_rate as f64 / src_rate as f64;
+        let chunk_size = 1024;
+        let params = SincInterpolationParameters {
+            sinc_len: 128,
+            f_cutoff: 0.95,
+            interpolation: SincInterpolationType::Cubic,
+            oversampling_factor: 128,
+            window: WindowFunction::BlackmanHarris2,
+        };
+        let resampler = SincFixedIn::<f32>::new(ratio, 1.1, params, chunk_size, 2)
+            .map_err(|e| CoreError::Audio(format!("resampler init failed: {e}")))?;
+        let out_buf = resampler.output_buffer_allocate(true);
+        Ok(Self {
+            resampler,
+            src_rate,
+            dst_rate,
+            in_left: Vec::with_capacity(chunk_size * 2),
+            in_right: Vec::with_capacity(chunk_size * 2),
+            out_buf,
+            chunk_size,
+        })
+    }
+
+    fn reset(&mut self) {
+        self.in_left.clear();
+        self.in_right.clear();
+        self.resampler.reset();
+    }
+
+    fn push_and_process(
+        &mut self,
+        frames: &[[f32; 2]],
+        out: &mut Vec<[f32; 2]>,
+    ) -> Result<(), CoreError> {
+        for &[l, r] in frames {
+            self.in_left.push(l);
+            self.in_right.push(r);
+        }
+
+        while self.in_left.len() >= self.chunk_size {
+            let chunk = [
+                &self.in_left[..self.chunk_size],
+                &self.in_right[..self.chunk_size],
+            ];
+            let (_, out_frames) = self
+                .resampler
+                .process_into_buffer(&chunk, &mut self.out_buf, None)
+                .map_err(|e| CoreError::Audio(format!("resample failed: {e}")))?;
+            for i in 0..out_frames {
+                out.push([self.out_buf[0][i], self.out_buf[1][i]]);
+            }
+            self.in_left.drain(..self.chunk_size);
+            self.in_right.drain(..self.chunk_size);
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, out: &mut Vec<[f32; 2]>) -> Result<(), CoreError> {
+        let remaining = self.in_left.len();
+        if remaining == 0 {
+            return Ok(());
+        }
+        let expected_out = ((remaining as f64 * self.dst_rate as f64) / self.src_rate as f64)
+            .ceil() as usize;
+        self.in_left.resize(self.chunk_size, 0.0);
+        self.in_right.resize(self.chunk_size, 0.0);
+        let chunk = [
+            &self.in_left[..self.chunk_size],
+            &self.in_right[..self.chunk_size],
+        ];
+        let (_, out_frames) = self
+            .resampler
+            .process_into_buffer(&chunk, &mut self.out_buf, None)
+            .map_err(|e| CoreError::Audio(format!("resample flush failed: {e}")))?;
+        for i in 0..out_frames.min(expected_out) {
+            out.push([self.out_buf[0][i], self.out_buf[1][i]]);
+        }
+        self.in_left.clear();
+        self.in_right.clear();
+        Ok(())
+    }
+}
+
+fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
+    let mut selected_device: Option<String> = None;
+    let mut output: Option<OutputPipeline> = None;
+    let mut decoder: Option<OpenedDecoder> = None;
+    let mut resampler: Option<ResamplerState> = None;
+    let mut queued_next_uri: Option<String> = None;
+    let mut active_gen = shared.generation.load(Ordering::Acquire);
+    let mut decode_seq = shared.playing_track_seq.load(Ordering::Acquire);
+
+    let mut raw_frames: Vec<[f32; 2]> = Vec::with_capacity(4096);
+    let mut ready_frames: Vec<(u64, [f32; 2])> = Vec::with_capacity(4096);
+    let mut pending_idx = 0usize;
+    let mut last_device_poll = Instant::now();
+
+    loop {
+        let poll_timeout = if decoder.is_some()
+            && !shared.eof_reached.load(Ordering::Acquire)
+            && shared.status_enum() == PlaybackStatus::Playing
+        {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(20)
+        };
+
+        let mut cmds = Vec::new();
+        if let Ok(cmd) = rx.recv_timeout(poll_timeout) {
+            cmds.push(cmd);
+            while let Ok(more) = rx.try_recv() {
+                cmds.push(more);
+            }
+        }
+
+        for cmd in cmds {
+            match cmd {
+                EngineCommand::Shutdown => return,
+                EngineCommand::Pause | EngineCommand::Resume => {}
+                EngineCommand::QueueNext { uri } => {
+                    queued_next_uri = uri;
+                }
+                EngineCommand::Stop { gen_id } => {
+                    active_gen = gen_id;
+                    decoder = None;
+                    resampler = None;
+                    queued_next_uri = None;
+                    ready_frames.clear();
+                    pending_idx = 0;
+                }
+                EngineCommand::SelectDevice { device_id } => {
+                    selected_device = device_id;
+                    if let Ok(new_out) =
+                        build_cpal_output(selected_device.as_deref(), Arc::clone(&shared))
+                    {
+                        let new_rate = new_out.sample_rate;
+                        output = Some(new_out);
+                        if let Some(dec) = decoder.as_ref() {
+                            resampler = if dec.sample_rate != new_rate {
+                                ResamplerState::new(dec.sample_rate, new_rate).ok()
+                            } else {
+                                None
+                            };
+                        }
+                    }
+                }
+                EngineCommand::PlayUri { uri, gen_id, seq } => {
+                    active_gen = gen_id;
+                    decode_seq = seq;
+                    ready_frames.clear();
+                    pending_idx = 0;
+
+                    if output.is_none() {
+                        match build_cpal_output(selected_device.as_deref(), Arc::clone(&shared)) {
+                            Ok(o) => output = Some(o),
+                            Err(e) => {
+                                eprintln!("Audio output init error: {e}");
+                                shared.set_status(PlaybackStatus::Stopped);
+                                continue;
+                            }
+                        }
+                    }
+
+                    match OpenedDecoder::open(&uri) {
+                        Ok(dec) => {
+                            shared.clear_and_set_track_meta(seq, uri, dec.duration_ms);
+                            let out_sr = output.as_ref().map(|o| o.sample_rate).unwrap_or(48_000);
+                            resampler = if dec.sample_rate != out_sr {
+                                ResamplerState::new(dec.sample_rate, out_sr).ok()
+                            } else {
+                                None
+                            };
+                            decoder = Some(dec);
+                        }
+                        Err(e) => {
+                            eprintln!("Audio open error: {e}");
+                            decoder = None;
+                            shared.set_status(PlaybackStatus::Stopped);
+                        }
+                    }
+                }
+                EngineCommand::SeekMs { position_ms, gen_id } => {
+                    active_gen = gen_id;
+                    ready_frames.clear();
+                    pending_idx = 0;
+                    if let Some(res) = resampler.as_mut() {
+                        res.reset();
+                    }
+                    if let Some(dec) = decoder.as_mut() {
+                        if let Ok(actual_ms) = dec.seek_ms(position_ms) {
+                            let sr = shared.device_sample_rate.load(Ordering::Acquire).max(1) as u64;
+                            shared
+                                .played_frames
+                                .store((actual_ms * sr) / 1000, Ordering::Release);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Hotplug recovery & automatic Windows default device switch tracking
+        if shared.device_lost.swap(false, Ordering::AcqRel) {
+            thread::sleep(Duration::from_millis(200));
+            if let Ok(new_out) = build_cpal_output(selected_device.as_deref(), Arc::clone(&shared)) {
+                let new_rate = new_out.sample_rate;
+                output = Some(new_out);
+                if let Some(dec) = decoder.as_ref() {
+                    resampler = if dec.sample_rate != new_rate {
+                        ResamplerState::new(dec.sample_rate, new_rate).ok()
+                    } else {
+                        None
+                    };
+                }
+            }
+        } else if selected_device.is_none()
+            && shared.status_enum() == PlaybackStatus::Playing
+            && last_device_poll.elapsed() >= Duration::from_millis(1500)
+        {
+            last_device_poll = Instant::now();
+            if let Some(current_name) = output.as_ref().map(|o| o.device_name.as_str()) {
+                let host = cpal::default_host();
+                if let Some(def_name) = host.default_output_device().and_then(|d| d.name().ok()) {
+                    if def_name != current_name {
+                        if let Ok(new_out) = build_cpal_output(None, Arc::clone(&shared)) {
+                            let new_rate = new_out.sample_rate;
+                            output = Some(new_out);
+                            if let Some(dec) = decoder.as_ref() {
+                                resampler = if dec.sample_rate != new_rate {
+                                    ResamplerState::new(dec.sample_rate, new_rate).ok()
+                                } else {
+                                    None
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some(out_pipe) = output.as_mut() else {
+            continue;
+        };
+        let Some(dec) = decoder.as_mut() else {
+            continue;
+        };
+
+        if shared.status_enum() != PlaybackStatus::Playing || shared.eof_reached.load(Ordering::Acquire) {
+            continue;
+        }
+
+        if pending_idx < ready_frames.len() {
+            let free = out_pipe.producer.slots();
+            if free == 0 {
+                thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+            let take = (ready_frames.len() - pending_idx).min(free);
+            for &(seq, [l, r]) in &ready_frames[pending_idx..pending_idx + take] {
+                let _ = out_pipe.producer.push(StereoFrame {
+                    gen_id: active_gen,
+                    track_seq: seq,
+                    l,
+                    r,
+                });
+            }
+            pending_idx += take;
+            continue;
+        }
+
+        if out_pipe.producer.slots() < 2048 {
+            thread::sleep(Duration::from_millis(4));
+            continue;
+        }
+
+        ready_frames.clear();
+        pending_idx = 0;
+
+        match dec.next_stereo_frames(&mut raw_frames) {
+            Ok(true) => {
+                if let Some(res) = resampler.as_mut() {
+                    let mut tmp = Vec::with_capacity(raw_frames.len());
+                    if res.push_and_process(&raw_frames, &mut tmp).is_ok() {
+                        ready_frames.extend(tmp.into_iter().map(|f| (decode_seq, f)));
+                    } else {
+                        ready_frames.extend(raw_frames.iter().map(|&f| (decode_seq, f)));
+                    }
+                } else {
+                    ready_frames.extend(raw_frames.iter().map(|&f| (decode_seq, f)));
+                }
+            }
+            Ok(false) => {
+                // Flush trailing resampled frames of Track A before gapless handoff
+                if let Some(res) = resampler.as_mut() {
+                    let mut flushed = Vec::new();
+                    if res.flush(&mut flushed).is_ok() {
+                        ready_frames.extend(flushed.into_iter().map(|f| (decode_seq, f)));
+                    }
+                }
+
+                // Attempt sample-accurate gapless handoff into queued_next_uri
+                if let Some(next_uri) = queued_next_uri.take() {
+                    match OpenedDecoder::open(&next_uri) {
+                        Ok(next_dec) => {
+                            let next_seq =
+                                shared.next_track_seq.fetch_add(1, Ordering::AcqRel) + 1;
+                            decode_seq = next_seq;
+                            shared.push_track_meta(next_seq, next_uri, next_dec.duration_ms);
+                            resampler = if next_dec.sample_rate != out_pipe.sample_rate {
+                                ResamplerState::new(next_dec.sample_rate, out_pipe.sample_rate).ok()
+                            } else {
+                                None
+                            };
+                            decoder = Some(next_dec);
+                            continue;
+                        }
+                        Err(e) => {
+                            eprintln!("Gapless pre-open error: {e}");
+                        }
+                    }
+                }
+
+                shared.eof_reached.store(true, Ordering::Release);
+            }
+            Err(e) => {
+                eprintln!("Decode error: {e}");
+                shared.eof_reached.store(true, Ordering::Release);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::UNIX_EPOCH;
+
+    fn write_test_wav(path: &std::path::Path, sample_rate: u32, seconds: u32) {
+        let total_samples = sample_rate * seconds;
+        let data_bytes = total_samples * 2 * 2;
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(b"RIFF").unwrap();
+        f.write_all(&(36 + data_bytes).to_le_bytes()).unwrap();
+        f.write_all(b"WAVEfmt ").unwrap();
+        f.write_all(&16u32.to_le_bytes()).unwrap();
+        f.write_all(&1u16.to_le_bytes()).unwrap();
+        f.write_all(&2u16.to_le_bytes()).unwrap();
+        f.write_all(&sample_rate.to_le_bytes()).unwrap();
+        f.write_all(&(sample_rate * 4).to_le_bytes()).unwrap();
+        f.write_all(&4u16.to_le_bytes()).unwrap();
+        f.write_all(&16u16.to_le_bytes()).unwrap();
+        f.write_all(b"data").unwrap();
+        f.write_all(&data_bytes.to_le_bytes()).unwrap();
+
+        let mut buf = Vec::with_capacity(data_bytes as usize);
+        for i in 0..total_samples {
+            let t = i as f32 / sample_rate as f32;
+            let val = ((t * 440.0 * std::f32::consts::TAU).sin() * 8000.0) as i16;
+            buf.extend_from_slice(&val.to_le_bytes());
+            buf.extend_from_slice(&val.to_le_bytes());
+        }
+        f.write_all(&buf).unwrap();
+    }
+
+    #[test]
+    fn decode_and_seek_wav_and_resample_flush() {
+        let dir = std::env::temp_dir().join(format!(
+            "tonedeaf_audio_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav_path = dir.join("sine.wav");
+        write_test_wav(&wav_path, 44_100, 2);
+
+        let mut dec = OpenedDecoder::open(wav_path.to_str().unwrap()).unwrap();
+        assert_eq!(dec.sample_rate, 44_100);
+        assert_eq!(dec.duration_ms, 2000);
+
+        let mut frames = Vec::new();
+        assert!(dec.next_stereo_frames(&mut frames).unwrap());
+        assert!(!frames.is_empty());
+
+        let actual_ms = dec.seek_ms(1000).unwrap();
+        assert!((900..=1100).contains(&actual_ms));
+
+        let mut resampler = ResamplerState::new(44_100, 48_000).unwrap();
+        let mut resampled = Vec::new();
+        let chunk = vec![[0.25f32, -0.25f32]; 1500];
+        resampler.push_and_process(&chunk, &mut resampled).unwrap();
+        resampler.flush(&mut resampled).unwrap();
+        assert!(!resampled.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ring_buffer_gapless_transition_and_generation_discard() {
+        let shared = Arc::new(SharedAudioState {
+            status: AtomicU8::new(1),
+            generation: AtomicU64::new(5),
+            next_track_seq: AtomicU64::new(1),
+            playing_track_seq: AtomicU64::new(1),
+            gapless_transitions: AtomicU64::new(0),
+            played_frames: AtomicU64::new(0),
+            device_sample_rate: AtomicU32::new(48_000),
+            volume_bits: AtomicU32::new(1.0f32.to_bits()),
+            active_rg_bits: AtomicU32::new(1.0f32.to_bits()),
+            next_rg_bits: AtomicU32::new(1.0f32.to_bits()),
+            eq_enabled: AtomicBool::new(false),
+            eq_generation: AtomicU64::new(1),
+            eq_gains_bits: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
+            eof_reached: AtomicBool::new(false),
+            device_lost: AtomicBool::new(false),
+            track_meta_queue: Mutex::new(VecDeque::new()),
+        });
+
+        let (mut prod, mut cons) = rtrb::RingBuffer::<StereoFrame>::new(32);
+        // Stale frame from old generation 4 must be discarded
+        prod.push(StereoFrame { gen_id: 4, track_seq: 1, l: 0.9, r: 0.9 }).unwrap();
+        // Two frames of track_seq 1, then two frames of track_seq 2 (gapless)
+        prod.push(StereoFrame { gen_id: 5, track_seq: 1, l: 0.1, r: 0.1 }).unwrap();
+        prod.push(StereoFrame { gen_id: 5, track_seq: 1, l: 0.2, r: 0.2 }).unwrap();
+        prod.push(StereoFrame { gen_id: 5, track_seq: 2, l: 0.3, r: 0.3 }).unwrap();
+        prod.push(StereoFrame { gen_id: 5, track_seq: 2, l: 0.4, r: 0.4 }).unwrap();
+
+        let mut out = vec![0.0f32; 8];
+        let mut gain = 1.0f32;
+        let mut rg = 1.0f32;
+        let mut last_gen = 5u64;
+        let mut cb_seq = 1u64;
+        let mut eq = StereoEqualizer::new(48_000);
+        let mut last_eq_gen = 1u64;
+        fill_output_f32(
+            &mut out,
+            2,
+            &mut cons,
+            &shared,
+            0.1,
+            &mut gain,
+            &mut rg,
+            &mut last_gen,
+            &mut cb_seq,
+            &mut eq,
+            &mut last_eq_gen,
+        );
+
+        assert_eq!(cb_seq, 2);
+        assert_eq!(shared.gapless_transitions.load(Ordering::Acquire), 1);
+        assert_eq!(shared.playing_track_seq.load(Ordering::Acquire), 2);
+        assert_eq!(shared.played_frames.load(Ordering::Acquire), 2);
+        assert!((out[0] - 0.1).abs() < 1e-5);
+        assert!((out[4] - 0.3).abs() < 1e-5);
+    }
+}

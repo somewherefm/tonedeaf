@@ -1,0 +1,218 @@
+export type LibrarySection =
+  | "home"
+  | "albums"
+  | "artists"
+  | "tracks"
+  | "favourites"
+  | "history"
+  | "playlists"
+  | "settings";
+
+export type TrackSortField =
+  | "title"
+  | "artist"
+  | "album"
+  | "codec"
+  | "play_count"
+  | "duration";
+
+export type SortDirection = "asc" | "desc";
+
+export interface LibraryStats {
+  total_tracks: number;
+  total_albums: number;
+  total_artists: number;
+  total_duration_ms: number;
+}
+
+export interface HomeFeed {
+  stats: LibraryStats;
+  recently_added_albums: AlbumSummary[];
+  heavy_rotation_albums: AlbumSummary[];
+  recently_played_tracks: LibraryTrack[];
+  most_played_tracks: LibraryTrack[];
+}
+
+export interface LyricLine {
+  time_ms: number | null;
+  text: string;
+}
+
+export interface LyricsResult {
+  synced: boolean;
+  lines: LyricLine[];
+  source: string;
+}
+
+export type ThemeMode = "system" | "light" | "dark";
+
+export type ThemePalette =
+  | "clean"
+  | "rose-pine"
+  | "catppuccin"
+  | "gruvbox"
+  | "tokyo-night";
+
+export type GridDensity = "comfortable" | "compact";
+
+export type AlbumSort = "title" | "artist" | "year" | "recent";
+
+export interface AppInfo {
+  name: string;
+  version: string;
+  cover_dir: string;
+  auto_rescan_on_launch: boolean;
+}
+
+export interface MusicFolder {
+  id: number;
+  path: string;
+  last_scanned_at: number | null;
+}
+
+export interface AlbumSummary {
+  id: number;
+  title: string;
+  artist_id: number;
+  artist: string;
+  year: number | null;
+  cover_hash: string | null;
+  track_count: number;
+  total_duration_ms: number;
+}
+
+export interface ArtistSummary {
+  id: number;
+  name: string;
+  album_count: number;
+  track_count: number;
+  cover_hash: string | null;
+}
+
+export interface LibraryTrack {
+  id: number;
+  album_id: number;
+  artist_id: number;
+  path: string;
+  title: string;
+  artist: string;
+  album: string;
+  genre: string | null;
+  codec: string;
+  bitrate_kbps: number | null;
+  sample_rate: number | null;
+  channels: number | null;
+  track_number: number | null;
+  disc_number: number | null;
+  duration_ms: number;
+  cover_hash: string | null;
+  play_count: number;
+  is_favourite: boolean;
+}
+
+export type TrackSummary = LibraryTrack;
+
+export interface AlbumDetail {
+  album: AlbumSummary;
+  tracks: LibraryTrack[];
+}
+
+export interface ArtistDetail {
+  artist: ArtistSummary;
+  albums: AlbumSummary[];
+  tracks: LibraryTrack[];
+}
+
+export interface SearchResults {
+  albums: AlbumSummary[];
+  artists: ArtistSummary[];
+  tracks: LibraryTrack[];
+}
+
+export interface ScanProgress {
+  scanned: number;
+  total: number;
+  current_file: string;
+}
+
+export interface ScanSummary {
+  total_files: number;
+  added: number;
+  updated: number;
+  unchanged: number;
+  relinked: number;
+  marked_missing: number;
+  errors: number;
+}
+
+export type PlaybackStatus = "stopped" | "playing" | "paused";
+
+export interface PlaybackStatePayload {
+  status: PlaybackStatus;
+  track: LibraryTrack | null;
+  position_ms: number;
+  duration_ms: number;
+  volume: number;
+}
+
+export interface PlaybackPositionPayload {
+  position_ms: number;
+  duration_ms: number;
+}
+
+export interface AudioDeviceInfo {
+  id: string;
+  name: string;
+  is_default: boolean;
+}
+
+export type RepeatMode = "off" | "all" | "one";
+
+export interface QueueSnapshot {
+  items: LibraryTrack[];
+  active_order: number[];
+  cursor: number | null;
+  current_track: LibraryTrack | null;
+  shuffle_enabled: boolean;
+  repeat_mode: RepeatMode;
+  queue_source: string | null;
+}
+
+export interface PlaylistSummary {
+  id: number;
+  name: string;
+  track_count: number;
+  total_duration_ms: number;
+  cover_hash: string | null;
+}
+
+export interface PlaylistDetail {
+  playlist: PlaylistSummary;
+  tracks: LibraryTrack[];
+}
+
+export interface HistoryEntry {
+  history_id: number;
+  played_at: number;
+  track: LibraryTrack;
+}
+
+export type ReplayGainMode = "off" | "track" | "album";
+
+export interface EqSettingsPayload {
+  enabled: boolean;
+  gains_db: number[];
+  preset: string;
+}
+
+export interface ArtworkAccent {
+  light_hex: string;
+  dark_hex: string;
+}
+
+export interface ThemeSettingsPayload {
+  mode: ThemeMode;
+  palette: ThemePalette;
+  density: GridDensity;
+  artwork_accent: boolean;
+}

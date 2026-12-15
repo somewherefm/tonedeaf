@@ -1,0 +1,184 @@
+import { ArrowLeft, Heart, Play, Shuffle } from "lucide-react";
+import { useContextMenuStore } from "../core/contextMenuStore";
+import { formatAlbumRuntime, formatDurationMs } from "../core/format";
+import { useLibraryStore } from "../core/libraryStore";
+import { usePlayerStore } from "../core/playerStore";
+import { CoverArt } from "./CoverArt";
+import { PlayingIndicator } from "./PlayingIndicator";
+import { TrackActionsMenu } from "./TrackActionsMenu";
+
+export function AlbumDetail() {
+  const detail = useLibraryStore((s) => s.selectedAlbum);
+  const closeAlbum = useLibraryStore((s) => s.closeAlbum);
+  const toggleFavourite = useLibraryStore((s) => s.toggleFavourite);
+  const playTracks = usePlayerStore((s) => s.playTracks);
+  const currentTrackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const openTrackMenu = useContextMenuStore((s) => s.openTrackMenu);
+
+  if (!detail) return null;
+
+  const { album, tracks } = detail;
+  const discNumbers = Array.from(new Set(tracks.map((t) => t.disc_number ?? 1))).sort(
+    (a, b) => a - b
+  );
+  const hasMultipleDiscs = discNumbers.length > 1;
+
+  return (
+    <div className="h-full overflow-y-auto px-8 py-6">
+      <button
+        type="button"
+        onClick={closeAlbum}
+        className="mb-6 inline-flex items-center gap-1.5 text-xs font-medium opacity-75 hover:opacity-100"
+      >
+        <ArrowLeft className="h-3.5 w-3.5" />
+        Back to Albums
+      </button>
+
+      <div className="flex flex-col gap-6 sm:flex-row sm:items-end">
+        <div className="w-48 shrink-0 overflow-hidden rounded-xl shadow-md">
+          <CoverArt hash={album.cover_hash} alt={album.title} size={800} />
+        </div>
+
+        <div className="min-w-0 flex-1 space-y-2">
+          <h2 className="text-3xl font-bold tracking-tight">{album.title}</h2>
+          <p className="text-base font-medium" style={{ color: "var(--accent)" }}>
+            {album.artist}
+          </p>
+          <p className="text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            {album.year ? `${album.year} · ` : ""}
+            {tracks.length} {tracks.length === 1 ? "track" : "tracks"} ·{" "}
+            {formatAlbumRuntime(album.total_duration_ms)}
+          </p>
+
+          <div className="flex items-center gap-3 pt-2">
+            <button
+              type="button"
+              disabled={tracks.length === 0}
+              onClick={() => void playTracks(tracks, 0, album.title, false)}
+              className="inline-flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+              style={{ backgroundColor: "var(--accent)" }}
+            >
+              <Play className="h-4 w-4 fill-current" />
+              Play
+            </button>
+            <button
+              type="button"
+              disabled={tracks.length === 0}
+              onClick={() => void playTracks(tracks, 0, album.title, true)}
+              className="inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-40"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <Shuffle className="h-4 w-4" />
+              Shuffle
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-8 space-y-6">
+        {discNumbers.map((disc) => {
+          const discTracks = tracks.filter((t) => (t.disc_number ?? 1) === disc);
+          return (
+            <div key={disc}>
+              {hasMultipleDiscs && (
+                <h3
+                  className="mb-2 border-b pb-1.5 text-xs font-semibold tracking-wider uppercase"
+                  style={{
+                    color: "var(--text-secondary)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  Disc {disc}
+                </h3>
+              )}
+              <div className="divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+                {discTracks.map((track, idx) => {
+                  const isCurrent = track.id === currentTrackId;
+                  const globalIdx = tracks.findIndex((t) => t.id === track.id);
+                  return (
+                    <div
+                      key={track.id}
+                      onClick={() => void playTracks(tracks, Math.max(0, globalIdx), album.title)}
+                      onContextMenu={(e) => openTrackMenu(e, track)}
+                      className="group flex cursor-pointer items-center gap-4 rounded-lg px-3 py-2.5 transition-colors hover:bg-[var(--bg-surface-hover)]"
+                      style={{
+                        backgroundColor: isCurrent ? "var(--accent-soft)" : undefined,
+                      }}
+                    >
+                      <span
+                        className="flex w-7 items-center justify-end text-xs tabular-nums"
+                        style={{ color: isCurrent ? "var(--accent)" : "var(--text-secondary)" }}
+                      >
+                        {isCurrent ? (
+                          <PlayingIndicator playing={isPlaying} />
+                        ) : (
+                          track.track_number ?? idx + 1
+                        )}
+                      </span>
+
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className="truncate text-sm font-medium"
+                          style={{ color: isCurrent ? "var(--accent)" : undefined }}
+                        >
+                          {track.title}
+                        </p>
+                        {track.artist !== album.artist && (
+                          <p className="truncate text-xs" style={{ color: "var(--text-secondary)" }}>
+                            {track.artist}
+                          </p>
+                        )}
+                      </div>
+
+                      <span
+                        className="hidden rounded px-1.5 py-0.5 text-[10px] font-medium sm:inline-block"
+                        style={{
+                          backgroundColor: "var(--bg-sidebar)",
+                          color: "var(--text-secondary)",
+                        }}
+                      >
+                        {track.codec}
+                        {track.sample_rate ? ` ${(track.sample_rate / 1000).toFixed(1)}k` : ""}
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void toggleFavourite(track.id);
+                        }}
+                        className="p-1 opacity-70 hover:opacity-100"
+                        title="Toggle Favourite"
+                      >
+                        <Heart
+                          className="h-4 w-4"
+                          style={{
+                            color: track.is_favourite ? "var(--accent)" : "var(--text-secondary)",
+                            fill: track.is_favourite ? "var(--accent)" : "none",
+                          }}
+                        />
+                      </button>
+
+                      <TrackActionsMenu trackId={track.id} />
+
+                      <span
+                        className="w-12 text-right text-xs tabular-nums"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {formatDurationMs(track.duration_ms)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
