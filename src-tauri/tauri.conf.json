@@ -30,6 +30,13 @@
     }
   },
   "bundle": {
-    "active": false
+    "active": false,
+    "fileAssociations": [
+      {
+        "ext": ["mp3", "flac", "m4a", "aac", "wav", "opus", "alac"],
+        "name": "Tonedeaf Audio File",
+        "role": "Viewer"
+      }
+    ]
   }
 }

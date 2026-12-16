@@ -4,15 +4,18 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { create } from "zustand";
 import type {
   AlbumDetail,
+  AlbumMetadataUpdate,
   AlbumSort,
   AlbumSummary,
   AppInfo,
   ArtistDetail,
   ArtistSummary,
+  FetchedCoverPreview,
   HistoryEntry,
   HomeFeed,
   LibraryTrack,
   LyricsResult,
+  MusicBrainzMatch,
   MusicFolder,
   PlaylistDetail,
   PlaylistSummary,
@@ -20,17 +23,25 @@ import type {
   ScanSummary,
   SearchResults,
   SortDirection,
+  TrackMetadataUpdate,
   TrackSortField,
 } from "./types";
+
+export type EditorTarget =
+  | { type: "track"; track: LibraryTrack }
+  | { type: "album"; detail: AlbumDetail };
 
 interface LibraryState {
   initialized: boolean;
   coverDir: string;
   autoRescanOnLaunch: boolean;
+  autoWatchFolders: boolean;
+  musicbrainzEnabled: boolean;
   folders: MusicFolder[];
   scanning: boolean;
   scanProgress: ScanProgress | null;
   lastScanSummary: ScanSummary | null;
+  editorTarget: EditorTarget | null;
 
   albumSort: AlbumSort;
   albums: AlbumSummary[];
@@ -52,6 +63,11 @@ interface LibraryState {
 
   init: () => Promise<void>;
   setAutoRescan: (enabled: boolean) => Promise<void>;
+  setDesktopSettings: (partial: {
+    autoRescanOnLaunch?: boolean;
+    autoWatchFolders?: boolean;
+    musicbrainzEnabled?: boolean;
+  }) => Promise<void>;
   addFolderDialog: () => Promise<void>;
   removeFolder: (folderId: number) => Promise<void>;
   startScan: () => Promise<void>;
@@ -80,6 +96,19 @@ interface LibraryState {
   deletePlaylist: (playlistId: number) => Promise<void>;
   addTrackToPlaylist: (playlistId: number, trackId: number) => Promise<void>;
   removePlaylistTrack: (playlistId: number, position: number) => Promise<void>;
+  movePlaylistTrack: (playlistId: number, fromPos: number, toPos: number) => Promise<void>;
+
+  openTrackEditor: (track: LibraryTrack) => void;
+  openAlbumEditor: (albumId: number) => Promise<void>;
+  closeEditor: () => void;
+  updateTrackMetadata: (trackId: number, update: TrackMetadataUpdate) => Promise<void>;
+  updateAlbumMetadata: (albumId: number, update: AlbumMetadataUpdate) => Promise<void>;
+  searchMusicBrainz: (title: string, artist: string, album: string) => Promise<MusicBrainzMatch[]>;
+  fetchMusicBrainzCover: (
+    releaseMbid: string | null,
+    releaseGroupMbid: string | null,
+    directCoverUrl: string | null
+  ) => Promise<FetchedCoverPreview | null>;
 
   toggleFavourite: (trackId: number) => Promise<void>;
   runSearch: (query: string) => Promise<void>;
@@ -98,10 +127,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   initialized: false,
   coverDir: "",
   autoRescanOnLaunch: true,
+  autoWatchFolders: true,
+  musicbrainzEnabled: false,
   folders: [],
   scanning: false,
   scanProgress: null,
   lastScanSummary: null,
+  editorTarget: null,
 
   albumSort: "title",
   albums: [],
@@ -129,6 +161,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       });
       await listen<ScanSummary>("library:updated", async (event) => {
         set({ scanning: false, scanProgress: null, lastScanSummary: event.payload });
+        const curAlbumId = get().selectedAlbum?.album.id ?? null;
+        const curArtistId = get().selectedArtistId;
+        const curPlaylistId = get().selectedPlaylist?.playlist.id ?? null;
         await Promise.all([
           get().loadHomeFeed(),
           get().loadAlbums(),
@@ -137,6 +172,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
           get().loadFavourites(),
           get().loadPlaylists(),
           get().loadHistory(),
+          curAlbumId !== null ? get().openAlbum(curAlbumId) : Promise.resolve(),
+          curArtistId !== null ? get().selectArtist(curArtistId) : Promise.resolve(),
+          curPlaylistId !== null ? get().openPlaylist(curPlaylistId) : Promise.resolve(),
         ]);
       });
       await listen<string>("library:scan_error", () => {
@@ -157,6 +195,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       initialized: true,
       coverDir: info.cover_dir,
       autoRescanOnLaunch: info.auto_rescan_on_launch,
+      autoWatchFolders: info.auto_watch_folders,
+      musicbrainzEnabled: info.musicbrainz_enabled,
       folders,
     });
 
@@ -172,8 +212,27 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   setAutoRescan: async (enabled) => {
-    await invoke("set_auto_rescan", { enabled });
-    set({ autoRescanOnLaunch: enabled });
+    await get().setDesktopSettings({ autoRescanOnLaunch: enabled });
+  },
+
+  setDesktopSettings: async (partial) => {
+    const nextAutoRescan = partial.autoRescanOnLaunch ?? get().autoRescanOnLaunch;
+    const nextAutoWatch = partial.autoWatchFolders ?? get().autoWatchFolders;
+    const nextMb = partial.musicbrainzEnabled ?? get().musicbrainzEnabled;
+
+    await invoke("cmd_set_desktop_settings", {
+      settings: {
+        auto_rescan_on_launch: nextAutoRescan,
+        auto_watch_folders: nextAutoWatch,
+        musicbrainz_enabled: nextMb,
+      },
+    });
+
+    set({
+      autoRescanOnLaunch: nextAutoRescan,
+      autoWatchFolders: nextAutoWatch,
+      musicbrainzEnabled: nextMb,
+    });
   },
 
   addFolderDialog: async () => {
@@ -358,6 +417,50 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (get().selectedPlaylist?.playlist.id === playlistId) {
       await get().openPlaylist(playlistId);
     }
+  },
+
+  movePlaylistTrack: async (playlistId, fromPos, toPos) => {
+    if (fromPos === toPos) return;
+    await invoke("cmd_move_playlist_track", { playlistId, fromPos, toPos });
+    await get().loadPlaylists();
+    if (get().selectedPlaylist?.playlist.id === playlistId) {
+      await get().openPlaylist(playlistId);
+    }
+  },
+
+  openTrackEditor: (track) => {
+    set({ editorTarget: { type: "track", track } });
+  },
+
+  openAlbumEditor: async (albumId) => {
+    const detail = await invoke<AlbumDetail | null>("cmd_get_album_detail", { albumId });
+    if (detail) {
+      set({ editorTarget: { type: "album", detail } });
+    }
+  },
+
+  closeEditor: () => {
+    set({ editorTarget: null });
+  },
+
+  updateTrackMetadata: async (trackId, update) => {
+    await invoke("cmd_update_track_metadata", { trackId, update });
+  },
+
+  updateAlbumMetadata: async (albumId, update) => {
+    await invoke("cmd_update_album_metadata", { albumId, update });
+  },
+
+  searchMusicBrainz: async (title, artist, album) => {
+    return invoke<MusicBrainzMatch[]>("cmd_search_musicbrainz", { title, artist, album });
+  },
+
+  fetchMusicBrainzCover: async (releaseMbid, releaseGroupMbid, directCoverUrl) => {
+    return invoke<FetchedCoverPreview | null>("cmd_fetch_musicbrainz_cover", {
+      releaseMbid,
+      releaseGroupMbid,
+      directCoverUrl,
+    });
   },
 
   toggleFavourite: async (trackId) => {

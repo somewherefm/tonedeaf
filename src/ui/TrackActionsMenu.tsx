@@ -1,4 +1,4 @@
-import { ListEnd, ListPlus, MoreHorizontal, Plus } from "lucide-react";
+import { ListEnd, ListPlus, MoreHorizontal, Pencil, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
@@ -13,6 +13,11 @@ export function TrackActionsMenu({ trackId }: TrackActionsMenuProps) {
   const containerRef = useRef<HTMLDivElement>(null);
 
   const playlists = useLibraryStore((s) => s.playlists);
+  const tracks = useLibraryStore((s) => s.tracks);
+  const selectedAlbum = useLibraryStore((s) => s.selectedAlbum);
+  const selectedArtist = useLibraryStore((s) => s.selectedArtist);
+  const selectedPlaylist = useLibraryStore((s) => s.selectedPlaylist);
+  const openTrackEditor = useLibraryStore((s) => s.openTrackEditor);
   const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
   const queuePlayNext = usePlayerStore((s) => s.queuePlayNext);
@@ -74,6 +79,23 @@ export function TrackActionsMenu({ trackId }: TrackActionsMenuProps) {
           >
             <ListEnd className="h-3.5 w-3.5" />
             Add to Queue
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const found =
+                selectedAlbum?.tracks.find((t) => t.id === trackId) ??
+                selectedArtist?.tracks.find((t) => t.id === trackId) ??
+                selectedPlaylist?.tracks.find((t) => t.id === trackId) ??
+                tracks.find((t) => t.id === trackId);
+              if (found) openTrackEditor(found);
+              setOpen(false);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--bg-surface-hover)]"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            Edit Metadata...
           </button>
 
           <div

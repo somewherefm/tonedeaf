@@ -22,6 +22,8 @@
 
 - **BitChord** — https://github.com/kushagrasinghx/BitChord/
   - *Takeaways:* Apple Music-inspired aesthetics, synced lyrics (LRCLIB), gapless & crossfade UX.
+- **Chilpa** — https://github.com/vicrodh/chilpa
+  - *Takeaways:* Native multi-source Hi-Fi desktop player (Linux/macOS/Windows) with bit-perfect audio engine and extensible source plugin architecture.
 - **cloudmus** — https://github.com/cloudmus/cloudmus
   - *Takeaways:* C++20/Qt6 + Python/Rust unified queue across local and remote sources.
 - **Levyra** — https://github.com/LUC4N3X/Levyra-deepsound
@@ -30,6 +32,9 @@
   - *Takeaways:* Tauri + Rust + SvelteKit desktop integration, media keys, lyrics view.
 - **Metrolist** — https://github.com/MetrolistGroup/Metrolist
   - *Takeaways:* Material 3 Expressive spacing, customizable navigation & player layouts.
+- **Mixtape** — https://github.com/Lorine-ui/Mixtape
+  - *Stack:* C++17 + Dear ImGui (DX11/OpenGL ES) + miniaudio (Windows & Android).
+  - *Takeaways:* Ultra-lightweight native UI, local FLAC/MP3/WAV + multi-source playback, waveform clip/loop cutter, 17 built-in themes, synced lyrics, listening stats.
 - **Mixtapes** — https://github.com/m-obeid/Mixtapes
   - *Takeaways:* Mixtape/collection curation concepts.
 - **muffon** — https://github.com/staniel359/muffon
@@ -46,3 +51,29 @@
   - *Takeaways:* Rust + GPUI ultra-fast native UI unifying local files and streaming with low memory overhead.
 - **Spotube** — https://github.com/KRTirtho/spotube
   - *Takeaways:* Clean OLED-friendly layouts, collapsible sidebar, time-synced lyrics panel.
+
+---
+
+## Mobile & Retro Skinpack References (Closed-Source UX Studies)
+
+> Closed-source Google Play apps tracked solely for black-box UX/interaction inspiration for Tonedeaf's future skinpacks (clean-room reimplementation only — never copy code or assets).
+
+- **deckade – Retro Player** (Google Play Store, closed-source)
+  - *Takeaways:* Tactile cassette tape deck, CD player, and vinyl turntable visual skins synchronized with active playback state and progress animations.
+- **ClickWheel / retroPod** (Google Play Store, closed-source)
+  - *Takeaways:* Classic iPod-style click-wheel ergonomics, rotational angular scrubbing/menu inertia, and crisp mechanical click feedback for tactile skinpack design.
+
+### Open-Source ClickWheel & Deckade Alternatives
+
+**iPod Click-Wheel Alternatives**
+- **ClassiPod** — https://github.com/adeeteya/Classipod (Cross-platform: Android/iOS/Desktop/Web; local audio + Subsonic/Navidrome, click wheel, metadata cache, embedded lyrics)
+- **ipod-classic-js** — https://github.com/tvillarete/ipod-classic-js (React + TypeScript + Framer Motion; iPod Classic click-wheel gestures, Silver/Black/U2 themes, Brick mini-game)
+- **iPod-Classic** — https://github.com/RitishKhanna/iPod-Classic (React; local playback, wheel color & wallpaper customization)
+- **iRetro** — https://github.com/shivanshm1726/iretro (Web/PWA; iPod-inspired color themes and wheel scrubbing)
+
+**Cassette Deck / Walkman / Stereo Stack Alternatives (like deckade)**
+- **FerronicPlayer** — https://github.com/romeyp/FerronicPlayer (Android / Jetpack Compose; cassette deck UI that expands on foldables/tablets into a full stereo component stack: dual cassette deck, CD player, receiver, amp)
+- **Tapeman** — https://github.com/artywah/Tapeman (Sony Walkman WM-RX707-inspired digital tape player supporting local audio and streaming sources across mobile & desktop)
+- **cassette-tape-player** — https://github.com/AvYour/cassette-tape-player (Flutter/Android; custom-painted spinning reels, rotary volume knob, frosted transport keys, stereo VU meters, mechanical tape SFX)
+- **velvetune** — https://github.com/WarmSpark/velvetune (Native Android open-source retro cassette player)
+- **seni-pocketman** — https://github.com/syrene8655-cloud/seni-pocketman (Web/JS; retro Walkman/cassette skin supporting local files)

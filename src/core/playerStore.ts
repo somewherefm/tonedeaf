@@ -182,6 +182,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       replayGainMode: rgMode,
       lastTickPerfMs: performance.now(),
     });
+
+    void invoke("cmd_consume_pending_open_files");
   },
 
   setActiveSection: (activeSection) => set({ activeSection }),

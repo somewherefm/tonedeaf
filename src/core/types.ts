@@ -62,6 +62,50 @@ export interface AppInfo {
   version: string;
   cover_dir: string;
   auto_rescan_on_launch: boolean;
+  auto_watch_folders: boolean;
+  musicbrainz_enabled: boolean;
+}
+
+export interface TrackMetadataUpdate {
+  title: string;
+  artist: string;
+  album_artist: string | null;
+  album: string;
+  genre: string | null;
+  year: number | null;
+  track_number: number | null;
+  disc_number: number | null;
+  cover_image_path: string | null;
+  remove_cover: boolean;
+}
+
+export interface AlbumMetadataUpdate {
+  album: string;
+  album_artist: string;
+  year: number | null;
+  genre: string | null;
+  cover_image_path: string | null;
+  remove_cover: boolean;
+}
+
+export interface MusicBrainzMatch {
+  recording_mbid: string;
+  release_mbid: string | null;
+  release_group_mbid: string | null;
+  title: string;
+  artist: string;
+  album: string;
+  genre: string | null;
+  year: number | null;
+  track_number: number | null;
+  score: number;
+  direct_cover_url: string | null;
+  source: string;
+}
+
+export interface FetchedCoverPreview {
+  cover_hash: string;
+  image_path: string;
 }
 
 export interface MusicFolder {

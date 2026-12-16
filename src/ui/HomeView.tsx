@@ -1,4 +1,4 @@
-import { Play, Plus, Shuffle } from "lucide-react";
+import { Globe, Play, Plus, Shuffle } from "lucide-react";
 import { formatDurationMs } from "../core/format";
 import { useContextMenuStore } from "../core/contextMenuStore";
 import { useLibraryStore } from "../core/libraryStore";
@@ -24,8 +24,12 @@ function formatTotalDuration(totalMs: number): string {
 
 export function HomeView() {
   const homeFeed = useLibraryStore((s) => s.homeFeed);
+  const albums = useLibraryStore((s) => s.albums);
   const tracks = useLibraryStore((s) => s.tracks);
+  const musicbrainzEnabled = useLibraryStore((s) => s.musicbrainzEnabled);
   const openAlbum = useLibraryStore((s) => s.openAlbum);
+  const openTrackEditor = useLibraryStore((s) => s.openTrackEditor);
+  const openAlbumEditor = useLibraryStore((s) => s.openAlbumEditor);
   const addFolderDialog = useLibraryStore((s) => s.addFolderDialog);
 
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
@@ -39,6 +43,12 @@ export function HomeView() {
 
   const stats = homeFeed?.stats;
   const isEmpty = !stats || stats.total_tracks === 0;
+  const unknownTrack = tracks.find(
+    (t) => t.artist === "Unknown Artist" || t.album === "Unknown Album"
+  );
+  const unknownAlbum = albums.find(
+    (a) => a.title === "Unknown Album" || a.artist === "Unknown Artist"
+  );
 
   const handleOpenAlbum = (albumId: number) => {
     void openAlbum(albumId);
@@ -241,6 +251,24 @@ export function HomeView() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            {(unknownTrack || unknownAlbum) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (unknownTrack) openTrackEditor(unknownTrack);
+                  else if (unknownAlbum) void openAlbumEditor(unknownAlbum.id);
+                }}
+                className="flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-medium transition-colors hover:bg-[var(--bg-surface-hover)]"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  borderColor: "var(--accent)",
+                  color: "var(--accent)",
+                }}
+              >
+                <Globe className="h-3.5 w-3.5" />
+                {musicbrainzEnabled ? "Identify Unknown" : "Fix Unknown Tags"}
+              </button>
+            )}
             {tracks.length > 0 && (
               <button
                 type="button"

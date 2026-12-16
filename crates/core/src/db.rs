@@ -756,6 +756,28 @@ pub fn get_track_by_id(conn: &Connection, track_id: i64) -> Result<Option<Librar
     .map_err(CoreError::from)
 }
 
+pub fn get_track_by_path_norm(
+    conn: &Connection,
+    path_norm: &str,
+) -> Result<Option<LibraryTrack>, CoreError> {
+    conn.query_row(
+        "SELECT t.id, t.album_id, t.artist_id, t.path, t.title, ar.name, al.title,
+                t.genre, t.codec, t.bitrate_kbps, t.sample_rate, t.channels,
+                t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
+                t.play_count, t.is_favourite,
+                t.replaygain_track_db, t.replaygain_track_peak,
+                t.replaygain_album_db, t.replaygain_album_peak
+         FROM tracks t
+         JOIN artists ar ON ar.id = t.artist_id
+         JOIN albums al ON al.id = t.album_id
+         WHERE t.path_norm = ?1",
+        [path_norm],
+        map_track_row,
+    )
+    .optional()
+    .map_err(CoreError::from)
+}
+
 pub fn toggle_favourite(conn: &Connection, track_id: i64) -> Result<bool, CoreError> {
     conn.execute(
         "UPDATE tracks SET is_favourite = CASE WHEN is_favourite = 0 THEN 1 ELSE 0 END WHERE id = ?1",
@@ -1328,6 +1350,46 @@ pub fn remove_playlist_track(
     Ok(())
 }
 
+pub fn move_playlist_track(
+    conn: &mut Connection,
+    playlist_id: i64,
+    from_pos: usize,
+    to_pos: usize,
+) -> Result<(), CoreError> {
+    if from_pos == to_pos {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    let mut stmt = tx.prepare(
+        "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC",
+    )?;
+    let mut ids: Vec<i64> = stmt
+        .query_map([playlist_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    if from_pos < ids.len() && to_pos < ids.len() {
+        let moved = ids.remove(from_pos);
+        ids.insert(to_pos, moved);
+        tx.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            [playlist_id],
+        )?;
+        for (idx, track_id) in ids.into_iter().enumerate() {
+            tx.execute(
+                "INSERT INTO playlist_tracks (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
+                params![playlist_id, idx as i64, track_id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+            params![now_unix_secs(), playlist_id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1420,6 +1482,7 @@ mod tests {
         add_tracks_to_playlist(&mut conn, pl.id, &[original_id]).unwrap();
         let detail = get_playlist_detail(&conn, pl.id).unwrap().unwrap();
         assert_eq!(detail.tracks.len(), 1);
+        move_playlist_track(&mut conn, pl.id, 0, 0).unwrap();
         remove_playlist_track(&mut conn, pl.id, 0).unwrap();
         assert_eq!(get_playlist_detail(&conn, pl.id).unwrap().unwrap().tracks.len(), 0);
 

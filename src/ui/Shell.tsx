@@ -5,6 +5,7 @@ import { usePlayerStore } from "../core/playerStore";
 import { resolveEffectiveMode, useThemeStore } from "../core/themeStore";
 import { ContextMenu } from "./ContextMenu";
 import { MainContent } from "./MainContent";
+import { MetadataEditorModal } from "./MetadataEditorModal";
 import { MiniPlayer } from "./MiniPlayer";
 import { NowPlayingView } from "./NowPlayingView";
 import { PlayerBar } from "./PlayerBar";
@@ -125,6 +126,7 @@ export function Shell() {
       <>
         <MiniPlayer />
         <ContextMenu />
+        <MetadataEditorModal />
       </>
     );
   }
@@ -142,6 +144,7 @@ export function Shell() {
       <PlayerBar />
       <NowPlayingView />
       <ContextMenu />
+      <MetadataEditorModal />
     </div>
   );
 }

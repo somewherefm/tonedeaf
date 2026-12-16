@@ -1,24 +1,33 @@
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tonedeaf_audio_rust::RustAudioEngine;
 use tonedeaf_core::db::{
     add_folder, add_tracks_to_playlist, create_playlist, delete_playlist, get_album_detail,
     get_albums, get_artist_detail, get_artists, get_history, get_home_feed,
-    get_or_compute_album_accent, get_playlist_detail, get_setting, get_track_by_id, get_tracks,
-    get_tracks_by_ids, list_folders, list_playlists, load_queue_state, open_database, record_play,
-    remove_folder, remove_playlist_track, rename_playlist, save_playback_position,
-    save_queue_state, search_library, set_setting, toggle_favourite, AlbumDetail, AlbumSummary,
-    ArtistDetail, ArtistSummary, HistoryEntry, HomeFeed, LibraryTrack, MusicFolder, PlaylistDetail,
+    get_or_compute_album_accent, get_playlist_detail, get_setting, get_track_by_id,
+    get_track_by_path_norm, get_tracks, get_tracks_by_ids, list_folders, list_playlists,
+    load_queue_state, move_playlist_track, open_database, record_play, remove_folder,
+    remove_playlist_track, rename_playlist, save_playback_position, save_queue_state,
+    search_library, set_setting, toggle_favourite, AlbumDetail, AlbumSummary, ArtistDetail,
+    ArtistSummary, HistoryEntry, HomeFeed, LibraryTrack, MusicFolder, PlaylistDetail,
     PlaylistSummary, SearchResults,
 };
-use tonedeaf_core::library::{scan_library, ArtworkAccent, ScanSummary};
+use tonedeaf_core::library::{
+    ensure_cover_cached, extract_track_metadata, normalize_path, scan_library, ArtworkAccent,
+    ScanSummary,
+};
 use tonedeaf_core::lyrics::{parse_lrc, resolve_local_lyrics, save_cached_lyrics, LyricsResult};
+use tonedeaf_core::metadata_edit::{
+    update_album_metadata_and_sync, update_track_metadata_and_sync, AlbumMetadataUpdate,
+    MusicBrainzMatch, TrackMetadataUpdate,
+};
 use tonedeaf_core::playback::{
     select_replaygain, QueueManager, QueueSnapshot, RepeatMode, ReplayGainMode,
 };
@@ -42,6 +51,28 @@ pub struct AppState {
     pub restored_position_ms: Arc<AtomicU64>,
     pub explicit_stop: Arc<AtomicBool>,
     pub last_recorded_track_id: Arc<AtomicI64>,
+    pub auto_watch_folders: Arc<AtomicBool>,
+    pub(crate) watch_tx: mpsc::Sender<WatcherControl>,
+    pub pending_open_files: Arc<Mutex<Vec<String>>>,
+    pub mb_rate_gate: Arc<tokio::sync::Mutex<Option<Instant>>>,
+}
+
+enum WatcherControl {
+    SyncRoots(Vec<String>),
+    SetEnabled(bool),
+}
+
+#[derive(Clone, Deserialize)]
+pub struct DesktopSettingsPayload {
+    pub auto_rescan_on_launch: bool,
+    pub auto_watch_folders: bool,
+    pub musicbrainz_enabled: bool,
+}
+
+#[derive(Serialize)]
+pub struct FetchedCoverPreview {
+    pub cover_hash: String,
+    pub image_path: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -65,6 +96,8 @@ pub struct AppInfo {
     pub version: &'static str,
     pub cover_dir: String,
     pub auto_rescan_on_launch: bool,
+    pub auto_watch_folders: bool,
+    pub musicbrainz_enabled: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -376,19 +409,182 @@ fn do_prev(app: &AppHandle, state: &AppState) -> Result<PlaybackStatePayload, St
     }
 }
 
+fn read_bool_setting(conn: &Connection, key: &str, default: bool) -> bool {
+    get_setting(conn, key)
+        .ok()
+        .flatten()
+        .map(|v| v == "true")
+        .unwrap_or(default)
+}
+
+fn is_supported_audio_path(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("mp3" | "flac" | "m4a" | "aac" | "wav" | "opus" | "alac")
+    )
+}
+
+fn is_watch_relevant_event(event: &Event) -> bool {
+    match event.kind {
+        EventKind::Create(_) | EventKind::Remove(_) => true,
+        EventKind::Modify(_) => event.paths.iter().any(|p| {
+            is_supported_audio_path(p)
+                || matches!(
+                    p.file_name().and_then(|n| n.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+                    Some("cover.jpg" | "cover.jpeg" | "cover.png" | "cover.webp" | "folder.jpg" | "folder.jpeg" | "folder.png" | "front.jpg")
+                )
+        }),
+        _ => false,
+    }
+}
+
+fn spawn_background_scan(app: &AppHandle, state: &AppState) -> bool {
+    if state
+        .scanning
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return false;
+    }
+
+    let handle = app.clone();
+    let db_path = state.db_path.clone();
+    let cover_dir = state.cover_dir.clone();
+    let scanning_flag = Arc::clone(&state.scanning);
+
+    std::thread::spawn(move || {
+        let result: Result<ScanSummary, String> = (|| {
+            let mut conn = open_database(&db_path).map_err(|e| e.to_string())?;
+            let scanner = WindowsStorageScanner;
+            scan_library(&mut conn, &scanner, &cover_dir, |progress| {
+                let _ = handle.emit("library:scan_progress", progress);
+            })
+            .map_err(|e| e.to_string())
+        })();
+
+        scanning_flag.store(false, Ordering::SeqCst);
+        match result {
+            Ok(summary) => {
+                let _ = handle.emit("library:updated", summary);
+            }
+            Err(err) => {
+                let _ = handle.emit("library:scan_error", err);
+            }
+        }
+    });
+
+    true
+}
+
+fn sync_folder_watcher(state: &AppState) {
+    if let Ok(conn) = state.db.lock() {
+        if let Ok(folders) = list_folders(&conn) {
+            let roots = folders.into_iter().map(|f| f.path).collect();
+            let _ = state.watch_tx.send(WatcherControl::SyncRoots(roots));
+        }
+    }
+}
+
+fn open_external_audio_files(app: &AppHandle, raw_paths: &[String]) -> Result<(), String> {
+    let valid_paths: Vec<String> = raw_paths
+        .iter()
+        .filter(|p| {
+            let path = Path::new(p);
+            path.is_file() && is_supported_audio_path(path)
+        })
+        .cloned()
+        .collect();
+    if valid_paths.is_empty() {
+        return Ok(());
+    }
+
+    let state = app.state::<AppState>();
+    let mut tracks = Vec::with_capacity(valid_paths.len());
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        for (idx, raw_path) in valid_paths.iter().enumerate() {
+            let p_norm = normalize_path(raw_path);
+            if let Some(found) = get_track_by_path_norm(&conn, &p_norm).map_err(|e| e.to_string())? {
+                tracks.push(found);
+            } else {
+                let path = Path::new(raw_path);
+                let extracted = extract_track_metadata(path);
+                let cover_hash = extracted
+                    .cover_bytes
+                    .as_deref()
+                    .and_then(|b| ensure_cover_cached(b, &state.cover_dir));
+                let temp_id = -((idx as i64) + 1);
+                tracks.push(LibraryTrack {
+                    id: temp_id,
+                    album_id: temp_id,
+                    artist_id: temp_id,
+                    path: raw_path.clone(),
+                    title: extracted.title,
+                    artist: extracted.artist,
+                    album: extracted.album,
+                    genre: extracted.genre,
+                    codec: extracted.codec,
+                    bitrate_kbps: extracted.bitrate_kbps,
+                    sample_rate: extracted.sample_rate,
+                    channels: extracted.channels,
+                    track_number: extracted.track_number,
+                    disc_number: extracted.disc_number,
+                    duration_ms: extracted.duration_ms,
+                    cover_hash,
+                    play_count: 0,
+                    is_favourite: false,
+                    replaygain_track_db: extracted.replaygain_track_db,
+                    replaygain_track_peak: extracted.replaygain_track_peak,
+                    replaygain_album_db: extracted.replaygain_album_db,
+                    replaygain_album_peak: extracted.replaygain_album_peak,
+                });
+            }
+        }
+    }
+
+    let first_track = {
+        let mut q = state.queue.lock().map_err(|e| e.to_string())?;
+        q.set_queue(tracks, 0, Some("Open With".to_string()), None)
+    };
+    persist_queue(&state.db, &state.queue);
+    emit_queue(app, &state.queue);
+    sync_next_gapless_uri(state.audio.as_ref(), &state.queue, &state.replaygain_mode);
+
+    if let Some(track) = first_track {
+        let _ = start_track_playback(
+            app,
+            state.audio.as_ref(),
+            state.smtc.as_ref(),
+            &state.cover_dir,
+            &state.current_track,
+            &state.replaygain_mode,
+            &state.restored_position_ms,
+            &state.explicit_stop,
+            &state.last_recorded_track_id,
+            track,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn get_app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let auto_rescan = get_setting(&conn, "auto_rescan_on_launch")
-        .map_err(|e| e.to_string())?
-        .map(|v| v == "true")
-        .unwrap_or(true);
+    let auto_rescan = read_bool_setting(&conn, "auto_rescan_on_launch", true);
+    let auto_watch = read_bool_setting(&conn, "auto_watch_folders", true);
+    let musicbrainz_enabled = read_bool_setting(&conn, "musicbrainz_enabled", false);
 
     Ok(AppInfo {
         name: "Tonedeaf",
         version: env!("CARGO_PKG_VERSION"),
         cover_dir: state.cover_dir.to_string_lossy().into_owned(),
         auto_rescan_on_launch: auto_rescan,
+        auto_watch_folders: auto_watch,
+        musicbrainz_enabled,
     })
 }
 
@@ -401,6 +597,58 @@ fn set_auto_rescan(state: State<'_, AppState>, enabled: bool) -> Result<(), Stri
         if enabled { "true" } else { "false" },
     )
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_set_desktop_settings(
+    state: State<'_, AppState>,
+    settings: DesktopSettingsPayload,
+) -> Result<(), String> {
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        set_setting(
+            &conn,
+            "auto_rescan_on_launch",
+            if settings.auto_rescan_on_launch { "true" } else { "false" },
+        )
+        .map_err(|e| e.to_string())?;
+        set_setting(
+            &conn,
+            "auto_watch_folders",
+            if settings.auto_watch_folders { "true" } else { "false" },
+        )
+        .map_err(|e| e.to_string())?;
+        set_setting(
+            &conn,
+            "musicbrainz_enabled",
+            if settings.musicbrainz_enabled { "true" } else { "false" },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    state
+        .auto_watch_folders
+        .store(settings.auto_watch_folders, Ordering::Release);
+    let _ = state
+        .watch_tx
+        .send(WatcherControl::SetEnabled(settings.auto_watch_folders));
+    if settings.auto_watch_folders {
+        sync_folder_watcher(&state);
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+fn cmd_consume_pending_open_files(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let files = {
+        let mut guard = state.pending_open_files.lock().map_err(|e| e.to_string())?;
+        std::mem::take(&mut *guard)
+    };
+    if !files.is_empty() {
+        open_external_audio_files(&app, &files)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -458,52 +706,27 @@ fn cmd_list_folders(state: State<'_, AppState>) -> Result<Vec<MusicFolder>, Stri
 
 #[tauri::command]
 fn cmd_add_folder(state: State<'_, AppState>, path: String) -> Result<MusicFolder, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    add_folder(&conn, &path).map_err(|e| e.to_string())
+    let folder = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        add_folder(&conn, &path).map_err(|e| e.to_string())?
+    };
+    sync_folder_watcher(&state);
+    Ok(folder)
 }
 
 #[tauri::command]
 fn cmd_remove_folder(state: State<'_, AppState>, folder_id: i64) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    remove_folder(&conn, folder_id).map_err(|e| e.to_string())
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        remove_folder(&conn, folder_id).map_err(|e| e.to_string())?;
+    }
+    sync_folder_watcher(&state);
+    Ok(())
 }
 
 #[tauri::command]
 fn cmd_start_scan(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
-    if state
-        .scanning
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Ok(false);
-    }
-
-    let db_path = state.db_path.clone();
-    let cover_dir = state.cover_dir.clone();
-    let scanning_flag = Arc::clone(&state.scanning);
-
-    std::thread::spawn(move || {
-        let result: Result<ScanSummary, String> = (|| {
-            let mut conn = open_database(&db_path).map_err(|e| e.to_string())?;
-            let scanner = WindowsStorageScanner;
-            scan_library(&mut conn, &scanner, &cover_dir, |progress| {
-                let _ = app.emit("library:scan_progress", progress);
-            })
-            .map_err(|e| e.to_string())
-        })();
-
-        scanning_flag.store(false, Ordering::SeqCst);
-        match result {
-            Ok(summary) => {
-                let _ = app.emit("library:updated", summary);
-            }
-            Err(err) => {
-                let _ = app.emit("library:scan_error", err);
-            }
-        }
-    });
-
-    Ok(true)
+    Ok(spawn_background_scan(&app, &state))
 }
 
 #[tauri::command]
@@ -726,6 +949,742 @@ fn cmd_remove_playlist_track(
 ) -> Result<(), String> {
     let mut conn = state.db.lock().map_err(|e| e.to_string())?;
     remove_playlist_track(&mut conn, playlist_id, position).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_move_playlist_track(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    from_pos: usize,
+    to_pos: usize,
+) -> Result<(), String> {
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    move_playlist_track(&mut conn, playlist_id, from_pos, to_pos).map_err(|e| e.to_string())
+}
+
+fn reload_updated_tracks_in_player(
+    app: &AppHandle,
+    state: &AppState,
+    edited_track_ids: &[i64],
+    was_playing: bool,
+    resume_pos_ms: Option<u64>,
+) {
+    let updated_map: std::collections::HashMap<i64, LibraryTrack> = {
+        let Ok(conn) = state.db.lock() else {
+            return;
+        };
+        edited_track_ids
+            .iter()
+            .filter_map(|&id| get_track_by_id(&conn, id).ok().flatten().map(|t| (id, t)))
+            .collect()
+    };
+
+    if let Ok(mut q) = state.queue.lock() {
+        for item in &mut q.items {
+            if let Some(fresh) = updated_map.get(&item.id) {
+                *item = fresh.clone();
+            }
+        }
+    }
+    emit_queue(app, &state.queue);
+    persist_queue(&state.db, &state.queue);
+
+    let active_fresh = {
+        let mut guard = state.current_track.lock().ok();
+        if let Some(ref mut slot) = guard {
+            if let Some(cur) = slot.as_ref() {
+                if let Some(fresh) = updated_map.get(&cur.id) {
+                    **slot = Some(fresh.clone());
+                    Some(fresh.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some(fresh_track) = active_fresh {
+        if let Some(pos_ms) = resume_pos_ms {
+            if start_track_playback(
+                app,
+                state.audio.as_ref(),
+                state.smtc.as_ref(),
+                &state.cover_dir,
+                &state.current_track,
+                &state.replaygain_mode,
+                &state.restored_position_ms,
+                &state.explicit_stop,
+                &state.last_recorded_track_id,
+                fresh_track.clone(),
+                Some(pos_ms),
+            )
+            .is_ok()
+                && !was_playing
+            {
+                let _ = do_pause(app, state);
+            }
+        } else {
+            let payload = build_playback_payload(
+                state.audio.as_ref(),
+                &state.current_track,
+                &state.restored_position_ms,
+            );
+            let _ = app.emit("playback:state", payload);
+        }
+    }
+
+    let _ = app.emit(
+        "library:updated",
+        ScanSummary {
+            total_files: edited_track_ids.len(),
+            added: 0,
+            updated: edited_track_ids.len(),
+            unchanged: 0,
+            relinked: 0,
+            marked_missing: 0,
+            errors: 0,
+        },
+    );
+}
+
+#[tauri::command]
+fn cmd_update_track_metadata(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    track_id: i64,
+    update: TrackMetadataUpdate,
+) -> Result<(), String> {
+    let audio_snap = state.audio.state();
+    let is_active_loaded = audio_snap.status != PlaybackStatus::Stopped
+        && state
+            .current_track
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|t| t.id == track_id))
+            .unwrap_or(false);
+
+    let resume_info = if is_active_loaded {
+        let was_playing = audio_snap.status == PlaybackStatus::Playing;
+        let pos_ms = audio_snap.position_ms;
+        state.explicit_stop.store(true, Ordering::Release);
+        let _ = state.audio.stop();
+        Some((was_playing, pos_ms))
+    } else {
+        None
+    };
+
+    {
+        let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+        update_track_metadata_and_sync(&mut conn, track_id, &state.cover_dir, &update)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let (was_playing, resume_pos_ms) = match resume_info {
+        Some((wp, pos)) => (wp, Some(pos)),
+        None => (false, None),
+    };
+    reload_updated_tracks_in_player(&app, &state, &[track_id], was_playing, resume_pos_ms);
+    Ok(())
+}
+
+#[tauri::command]
+fn cmd_update_album_metadata(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    album_id: i64,
+    update: AlbumMetadataUpdate,
+) -> Result<(), String> {
+    let track_ids: Vec<i64> = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let detail = get_album_detail(&conn, album_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "album not found".to_string())?;
+        detail.tracks.into_iter().map(|t| t.id).collect()
+    };
+
+    let audio_snap = state.audio.state();
+    let active_in_album = audio_snap.status != PlaybackStatus::Stopped
+        && state
+            .current_track
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|t| track_ids.contains(&t.id)))
+            .unwrap_or(false);
+
+    let resume_info = if active_in_album {
+        let was_playing = audio_snap.status == PlaybackStatus::Playing;
+        let pos_ms = audio_snap.position_ms;
+        state.explicit_stop.store(true, Ordering::Release);
+        let _ = state.audio.stop();
+        Some((was_playing, pos_ms))
+    } else {
+        None
+    };
+
+    {
+        let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+        update_album_metadata_and_sync(&mut conn, album_id, &state.cover_dir, &update)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let (was_playing, resume_pos_ms) = match resume_info {
+        Some((wp, pos)) => (wp, Some(pos)),
+        None => (false, None),
+    };
+    reload_updated_tracks_in_player(&app, &state, &track_ids, was_playing, resume_pos_ms);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct MbRecordingSearchResponse {
+    #[serde(default)]
+    recordings: Vec<MbRecordingItem>,
+}
+
+#[derive(Deserialize)]
+struct MbRecordingItem {
+    id: String,
+    #[serde(default)]
+    score: i32,
+    title: String,
+    #[serde(rename = "artist-credit", default)]
+    artist_credit: Vec<MbArtistCredit>,
+    #[serde(default)]
+    releases: Vec<MbReleaseItem>,
+}
+
+#[derive(Deserialize)]
+struct MbArtistCredit {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    joinphrase: String,
+}
+
+#[derive(Deserialize)]
+struct MbReleaseItem {
+    id: String,
+    title: String,
+    date: Option<String>,
+    status: Option<String>,
+    #[serde(rename = "release-group")]
+    release_group: Option<MbReleaseGroup>,
+    #[serde(default)]
+    media: Vec<MbMediaItem>,
+}
+
+#[derive(Deserialize)]
+struct MbReleaseGroup {
+    id: String,
+    #[serde(rename = "primary-type")]
+    primary_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MbMediaItem {
+    #[serde(default)]
+    track: Vec<MbTrackItem>,
+}
+
+#[derive(Deserialize)]
+struct MbTrackItem {
+    number: Option<String>,
+    position: Option<u32>,
+}
+
+fn sanitize_mb_lucene(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(
+            ch,
+            '+' | '-' | '&' | '|' | '!' | '(' | ')' | '{' | '}' | '[' | ']' | '^' | '"' | '~' | '*' | '?' | ':' | '\\' | '/'
+        ) {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_generic_folder_album(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "" | "unknown" | "unknown album" | "music" | "downloads" | "songs" | "audio" | "mp3" | "flac" | "tracks" | "new folder"
+    )
+}
+
+async fn run_mb_recording_query(
+    client: &reqwest::Client,
+    rate_gate: &tokio::sync::Mutex<Option<Instant>>,
+    query: &str,
+) -> Result<Vec<MusicBrainzMatch>, String> {
+    let resp = {
+        let mut last_guard = rate_gate.lock().await;
+        if let Some(prev) = *last_guard {
+            let min_gap = Duration::from_millis(1150);
+            let elapsed = prev.elapsed();
+            if elapsed < min_gap {
+                tokio::time::sleep(min_gap - elapsed).await;
+            }
+        }
+        let r = client
+            .get("https://musicbrainz.org/ws/2/recording")
+            .header(reqwest::header::ACCEPT, "application/json")
+            .query(&[("query", query), ("fmt", "json"), ("limit", "8")])
+            .send()
+            .await
+            .map_err(|e| format!("MusicBrainz request failed: {e}"))?;
+        *last_guard = Some(Instant::now());
+        r
+    };
+
+    if !resp.status().is_success() {
+        return Err(format!("MusicBrainz returned HTTP {}", resp.status()));
+    }
+
+    let body: MbRecordingSearchResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("MusicBrainz parse error: {e}"))?;
+
+    let matches = body
+        .recordings
+        .into_iter()
+        .map(|rec| {
+            let mut artist_str = String::new();
+            for credit in &rec.artist_credit {
+                artist_str.push_str(&credit.name);
+                artist_str.push_str(&credit.joinphrase);
+            }
+            if artist_str.trim().is_empty() {
+                artist_str = "Unknown Artist".to_string();
+            }
+
+            let chosen_rel = rec
+                .releases
+                .iter()
+                .find(|r| {
+                    r.status.as_deref() == Some("Official")
+                        && r.date.is_some()
+                        && r.release_group
+                            .as_ref()
+                            .and_then(|rg| rg.primary_type.as_deref())
+                            == Some("Album")
+                })
+                .or_else(|| {
+                    rec.releases
+                        .iter()
+                        .find(|r| r.status.as_deref() == Some("Official") && r.date.is_some())
+                })
+                .or_else(|| rec.releases.iter().find(|r| r.date.is_some()))
+                .or_else(|| rec.releases.first());
+
+            let year = chosen_rel
+                .and_then(|r| r.date.as_deref())
+                .and_then(|d| d.get(..4))
+                .and_then(|y| y.parse::<i32>().ok());
+            let track_number = chosen_rel
+                .and_then(|r| r.media.first())
+                .and_then(|m| m.track.first())
+                .and_then(|t| {
+                    t.position
+                        .or_else(|| t.number.as_deref().and_then(|n| n.parse::<u32>().ok()))
+                });
+
+            MusicBrainzMatch {
+                recording_mbid: rec.id,
+                release_mbid: chosen_rel.map(|r| r.id.clone()),
+                release_group_mbid: chosen_rel
+                    .and_then(|r| r.release_group.as_ref().map(|rg| rg.id.clone())),
+                title: rec.title,
+                artist: artist_str.trim().to_string(),
+                album: chosen_rel
+                    .map(|r| r.title.clone())
+                    .unwrap_or_else(|| "Unknown Album".to_string()),
+                genre: None,
+                year,
+                track_number,
+                score: rec.score,
+                direct_cover_url: None,
+                source: "MusicBrainz".to_string(),
+            }
+        })
+        .collect();
+
+    Ok(matches)
+}
+
+#[derive(Deserialize)]
+struct ItunesSearchResponse {
+    #[serde(default)]
+    results: Vec<ItunesTrackItem>,
+}
+
+#[derive(Deserialize)]
+struct ItunesTrackItem {
+    #[serde(rename = "trackId")]
+    track_id: Option<i64>,
+    #[serde(rename = "trackName")]
+    track_name: Option<String>,
+    #[serde(rename = "artistName")]
+    artist_name: Option<String>,
+    #[serde(rename = "collectionName")]
+    collection_name: Option<String>,
+    #[serde(rename = "primaryGenreName")]
+    primary_genre_name: Option<String>,
+    #[serde(rename = "releaseDate")]
+    release_date: Option<String>,
+    #[serde(rename = "trackNumber")]
+    track_number: Option<u32>,
+    #[serde(rename = "artworkUrl100")]
+    artwork_url_100: Option<String>,
+}
+
+async fn run_itunes_fallback_query(
+    client: &reqwest::Client,
+    term: &str,
+) -> Result<Vec<MusicBrainzMatch>, String> {
+    let resp = client
+        .get("https://itunes.apple.com/search")
+        .query(&[("term", term), ("entity", "song"), ("limit", "8")])
+        .send()
+        .await
+        .map_err(|e| format!("iTunes fallback request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("iTunes returned HTTP {}", resp.status()));
+    }
+
+    let body: ItunesSearchResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("iTunes parse error: {e}"))?;
+
+    let matches = body
+        .results
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let title = item.track_name?.trim().to_string();
+            if title.is_empty() {
+                return None;
+            }
+            let artist = item
+                .artist_name
+                .unwrap_or_else(|| "Unknown Artist".to_string());
+            let album = item
+                .collection_name
+                .unwrap_or_else(|| "Unknown Album".to_string());
+            let year = item
+                .release_date
+                .as_deref()
+                .and_then(|d| d.get(..4))
+                .and_then(|y| y.parse::<i32>().ok());
+            let direct_cover_url = item
+                .artwork_url_100
+                .map(|u| u.replace("100x100bb", "600x600bb"));
+
+            Some(MusicBrainzMatch {
+                recording_mbid: format!(
+                    "itunes-{}",
+                    item.track_id.unwrap_or(idx as i64)
+                ),
+                release_mbid: None,
+                release_group_mbid: None,
+                title,
+                artist,
+                album,
+                genre: item.primary_genre_name,
+                year,
+                track_number: item.track_number,
+                score: (98 - (idx as i32 * 4)).max(70),
+                direct_cover_url,
+                source: "iTunes".to_string(),
+            })
+        })
+        .collect();
+
+    Ok(matches)
+}
+
+#[derive(Deserialize)]
+struct DeezerSearchResponse {
+    #[serde(default)]
+    data: Vec<DeezerTrackItem>,
+}
+
+#[derive(Deserialize)]
+struct DeezerTrackItem {
+    id: i64,
+    title: String,
+    artist: DeezerArtist,
+    album: DeezerAlbum,
+}
+
+#[derive(Deserialize)]
+struct DeezerArtist {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct DeezerAlbum {
+    title: String,
+    cover_big: Option<String>,
+    cover_xl: Option<String>,
+}
+
+async fn run_deezer_fallback_query(
+    client: &reqwest::Client,
+    term: &str,
+) -> Result<Vec<MusicBrainzMatch>, String> {
+    let resp = client
+        .get("https://api.deezer.com/search")
+        .query(&[("q", term), ("limit", "8")])
+        .send()
+        .await
+        .map_err(|e| format!("Deezer fallback request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Deezer returned HTTP {}", resp.status()));
+    }
+
+    let body: DeezerSearchResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("Deezer parse error: {e}"))?;
+
+    let matches = body
+        .data
+        .into_iter()
+        .enumerate()
+        .map(|(idx, item)| MusicBrainzMatch {
+            recording_mbid: format!("deezer-{}", item.id),
+            release_mbid: None,
+            release_group_mbid: None,
+            title: item.title,
+            artist: item.artist.name,
+            album: item.album.title,
+            genre: None,
+            year: None,
+            track_number: None,
+            score: (96 - (idx as i32 * 4)).max(68),
+            direct_cover_url: item.album.cover_xl.or(item.album.cover_big),
+            source: "Deezer".to_string(),
+        })
+        .collect();
+
+    Ok(matches)
+}
+
+#[tauri::command]
+async fn cmd_search_musicbrainz(
+    state: State<'_, AppState>,
+    title: String,
+    artist: String,
+    album: String,
+) -> Result<Vec<MusicBrainzMatch>, String> {
+    let enabled = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        read_bool_setting(&conn, "musicbrainz_enabled", false)
+    };
+    if !enabled {
+        return Err("MusicBrainz lookup is disabled in Settings.".to_string());
+    }
+
+    let mut raw_title = title.trim().to_string();
+    let mut raw_artist = artist.trim().to_string();
+    let raw_album = album.trim();
+
+    if raw_artist.eq_ignore_ascii_case("unknown artist") || raw_artist.eq_ignore_ascii_case("unknown") {
+        raw_artist.clear();
+    }
+    if raw_title.eq_ignore_ascii_case("unknown") || raw_title.eq_ignore_ascii_case("unknown track") {
+        raw_title.clear();
+    }
+    if raw_artist.is_empty() {
+        if let Some((left, right)) = raw_title.split_once(" - ") {
+            if !left.trim().is_empty() && !right.trim().is_empty() {
+                raw_artist = left.trim().to_string();
+                raw_title = right.trim().to_string();
+            }
+        }
+    }
+
+    let t_terms = sanitize_mb_lucene(&raw_title);
+    let a_terms = sanitize_mb_lucene(&raw_artist);
+    let al_terms = if is_generic_folder_album(raw_album) {
+        String::new()
+    } else {
+        sanitize_mb_lucene(raw_album)
+    };
+
+    if t_terms.is_empty() && a_terms.is_empty() && al_terms.is_empty() {
+        return Err("Enter at least a title, artist, or album to search MusicBrainz.".to_string());
+    }
+
+    let client = reqwest::Client::builder()
+        .user_agent("TonedeafPlayer/0.1.0 ( https://github.com/tonedeaf-player/tonedeaf; mailto:dev@tonedeaf.app )")
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let combined_free = [t_terms.as_str(), a_terms.as_str()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let free_query = if combined_free.is_empty() {
+        al_terms.clone()
+    } else {
+        combined_free
+    };
+
+    // Pass 1: Structured MusicBrainz query when artist/album are known.
+    let mut mb_error: Option<String> = None;
+    if !a_terms.is_empty() || !al_terms.is_empty() {
+        let mut clauses = Vec::new();
+        if !t_terms.is_empty() {
+            clauses.push(format!("recording:({t_terms})"));
+        }
+        if !a_terms.is_empty() {
+            clauses.push(format!("artist:({a_terms})"));
+        }
+        if !al_terms.is_empty() {
+            clauses.push(format!("release:({al_terms})"));
+        }
+        let structured = clauses.join(" AND ");
+        match run_mb_recording_query(&client, &state.mb_rate_gate, &structured).await {
+            Ok(hits) if !hits.is_empty() => return Ok(hits),
+            Ok(_) => {}
+            Err(e) => mb_error = Some(e),
+        }
+    }
+
+    // Pass 2: Free-text MusicBrainz query if MusicBrainz wasn't returning 503.
+    if mb_error.is_none() {
+        match run_mb_recording_query(&client, &state.mb_rate_gate, &free_query).await {
+            Ok(hits) if !hits.is_empty() => return Ok(hits),
+            Ok(_) => {}
+            Err(e) => mb_error = Some(e),
+        }
+    }
+
+    // Fallback: When MusicBrainz is overloaded (HTTP 503) or returns zero hits, query iTunes -> Deezer.
+    if let Ok(itunes_hits) = run_itunes_fallback_query(&client, &free_query).await {
+        if !itunes_hits.is_empty() {
+            return Ok(itunes_hits);
+        }
+    }
+    if let Ok(deezer_hits) = run_deezer_fallback_query(&client, &free_query).await {
+        if !deezer_hits.is_empty() {
+            return Ok(deezer_hits);
+        }
+    }
+
+    if let Some(err) = mb_error {
+        return Err(err);
+    }
+    Ok(Vec::new())
+}
+
+#[tauri::command]
+async fn cmd_fetch_musicbrainz_cover(
+    state: State<'_, AppState>,
+    release_mbid: Option<String>,
+    release_group_mbid: Option<String>,
+    direct_cover_url: Option<String>,
+) -> Result<Option<FetchedCoverPreview>, String> {
+    let cover_dir = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        if !read_bool_setting(&conn, "musicbrainz_enabled", false) {
+            return Err("MusicBrainz lookup is disabled in Settings.".to_string());
+        }
+        state.cover_dir.clone()
+    };
+
+    let mut urls = Vec::new();
+    if let Some(direct) = direct_cover_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        urls.push(direct.to_string());
+    }
+    if let Some(mbid) = release_mbid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        urls.push(format!("https://coverartarchive.org/release/{mbid}/front-500"));
+        urls.push(format!("https://coverartarchive.org/release/{mbid}/front"));
+    }
+    if let Some(rgid) = release_group_mbid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        urls.push(format!("https://coverartarchive.org/release-group/{rgid}/front-500"));
+        urls.push(format!("https://coverartarchive.org/release-group/{rgid}/front"));
+    }
+    if urls.is_empty() {
+        return Ok(None);
+    }
+
+    let client = reqwest::Client::builder()
+        .user_agent("Tonedeaf/0.1.0 (https://github.com/tonedeaf)")
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut found_bytes: Option<Vec<u8>> = None;
+    for url in urls {
+        let Ok(resp) = client.get(&url).send().await else {
+            continue;
+        };
+        if resp.status().is_success() {
+            if let Ok(bytes) = resp.bytes().await {
+                if !bytes.is_empty() {
+                    found_bytes = Some(bytes.to_vec());
+                    break;
+                }
+            }
+        }
+    }
+
+    let Some(bytes) = found_bytes else {
+        return Ok(None);
+    };
+
+    let Some(cover_hash) = ensure_cover_cached(&bytes, &cover_dir) else {
+        return Ok(None);
+    };
+
+    let staging_dir = cover_dir.join("staging");
+    let _ = std::fs::create_dir_all(&staging_dir);
+    let ext = if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        "png"
+    } else if bytes.starts_with(b"RIFF") {
+        "webp"
+    } else {
+        "jpg"
+    };
+    let staging_path = staging_dir.join(format!("{cover_hash}.{ext}"));
+    std::fs::write(&staging_path, &bytes)
+        .map_err(|e| format!("Failed to stage cover image: {e}"))?;
+
+    Ok(Some(FetchedCoverPreview {
+        cover_hash,
+        image_path: staging_path.to_string_lossy().into_owned(),
+    }))
+}
+
+#[tauri::command]
+fn cmd_stage_cover_preview(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<Option<FetchedCoverPreview>, String> {
+    let bytes = std::fs::read(&file_path)
+        .map_err(|e| format!("Failed to read cover image '{file_path}': {e}"))?;
+    let Some(cover_hash) = ensure_cover_cached(&bytes, &state.cover_dir) else {
+        return Ok(None);
+    };
+    Ok(Some(FetchedCoverPreview {
+        cover_hash,
+        image_path: file_path,
+    }))
 }
 
 #[tauri::command]
@@ -1226,6 +2185,17 @@ fn cmd_queue_clear(app: AppHandle, state: State<'_, AppState>) -> Result<QueueSn
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+            let file_args: Vec<String> = args.into_iter().skip(1).collect();
+            if !file_args.is_empty() {
+                let _ = open_external_audio_files(app, &file_args);
+            }
+        }))
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let db_path = data_dir.join("library.db");
@@ -1235,11 +2205,13 @@ pub fn run() {
             std::fs::create_dir_all(&lyrics_dir)?;
             let conn = open_database(&db_path).map_err(|e| e.to_string())?;
 
-            let auto_rescan = get_setting(&conn, "auto_rescan_on_launch")
-                .ok()
-                .flatten()
-                .map(|v| v == "true")
-                .unwrap_or(true);
+            let auto_rescan = read_bool_setting(&conn, "auto_rescan_on_launch", true);
+            let auto_watch = read_bool_setting(&conn, "auto_watch_folders", true);
+            let initial_folders: Vec<String> = list_folders(&conn)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| f.path)
+                .collect();
 
             let (loaded_queue, restored_pos, volume, device_id) =
                 load_queue_state(&conn).unwrap_or_else(|_| (QueueManager::default(), 0, 0.8, None));
@@ -1312,6 +2284,11 @@ pub fn run() {
             let restored_position_ms = Arc::new(AtomicU64::new(restored_pos));
             let explicit_stop = Arc::new(AtomicBool::new(false));
             let last_recorded_track_id = Arc::new(AtomicI64::new(-1));
+            let auto_watch_folders = Arc::new(AtomicBool::new(auto_watch));
+            let (watch_tx, watch_rx) = mpsc::channel::<WatcherControl>();
+            let cold_open_files: Vec<String> = std::env::args().skip(1).collect();
+            let pending_open_files = Arc::new(Mutex::new(cold_open_files));
+            let mb_rate_gate = Arc::new(tokio::sync::Mutex::new(None));
 
             let state = AppState {
                 db: Arc::clone(&db_arc),
@@ -1327,8 +2304,96 @@ pub fn run() {
                 restored_position_ms: Arc::clone(&restored_position_ms),
                 explicit_stop: Arc::clone(&explicit_stop),
                 last_recorded_track_id: Arc::clone(&last_recorded_track_id),
+                auto_watch_folders: Arc::clone(&auto_watch_folders),
+                watch_tx,
+                pending_open_files,
+                mb_rate_gate,
             };
             app.manage(state);
+
+            // Debounced background folder watcher
+            let watcher_app = app.handle().clone();
+            std::thread::Builder::new()
+                .name("tonedeaf-folder-watcher".into())
+                .spawn(move || {
+                    let (fs_tx, fs_rx) = mpsc::channel::<notify::Result<Event>>();
+                    let Ok(mut watcher) = RecommendedWatcher::new(
+                        move |res| {
+                            let _ = fs_tx.send(res);
+                        },
+                        notify::Config::default(),
+                    ) else {
+                        return;
+                    };
+
+                    let mut enabled = auto_watch;
+                    let mut watched_roots: Vec<PathBuf> = Vec::new();
+
+                    let apply_watches =
+                        |w: &mut RecommendedWatcher, current: &mut Vec<PathBuf>, roots: Vec<PathBuf>, active: bool| {
+                            for p in current.drain(..) {
+                                let _ = w.unwatch(&p);
+                            }
+                            if active {
+                                for r in roots {
+                                    if r.is_dir() && w.watch(&r, RecursiveMode::Recursive).is_ok() {
+                                        current.push(r);
+                                    }
+                                }
+                            }
+                        };
+
+                    let mut current_roots: Vec<PathBuf> =
+                        initial_folders.into_iter().map(PathBuf::from).collect();
+                    apply_watches(&mut watcher, &mut watched_roots, current_roots.clone(), enabled);
+
+                    let mut pending_deadline: Option<Instant> = None;
+                    loop {
+                        while let Ok(ctrl) = watch_rx.try_recv() {
+                            match ctrl {
+                                WatcherControl::SyncRoots(new_roots) => {
+                                    current_roots = new_roots.into_iter().map(PathBuf::from).collect();
+                                    apply_watches(
+                                        &mut watcher,
+                                        &mut watched_roots,
+                                        current_roots.clone(),
+                                        enabled,
+                                    );
+                                }
+                                WatcherControl::SetEnabled(next_enabled) => {
+                                    enabled = next_enabled;
+                                    apply_watches(
+                                        &mut watcher,
+                                        &mut watched_roots,
+                                        current_roots.clone(),
+                                        enabled,
+                                    );
+                                    if !enabled {
+                                        pending_deadline = None;
+                                    }
+                                }
+                            }
+                        }
+
+                        match fs_rx.recv_timeout(Duration::from_millis(500)) {
+                            Ok(Ok(ev)) => {
+                                if enabled && is_watch_relevant_event(&ev) {
+                                    pending_deadline = Some(Instant::now() + Duration::from_secs(2));
+                                }
+                            }
+                            Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+
+                        if let Some(deadline) = pending_deadline {
+                            if Instant::now() >= deadline {
+                                pending_deadline = None;
+                                let st = watcher_app.state::<AppState>();
+                                let _ = spawn_background_scan(&watcher_app, &st);
+                            }
+                        }
+                    }
+                })?;
 
             // Handle hardware media keys / SMTC button presses off the WinRT callback thread
             let smtc_app = app.handle().clone();
@@ -1494,26 +2559,8 @@ pub fn run() {
                 })?;
 
             if auto_rescan {
-                let handle = app.handle().clone();
-                let scanning = Arc::clone(&app.state::<AppState>().scanning);
-                if scanning
-                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-                {
-                    std::thread::spawn(move || {
-                        if let Ok(mut scan_conn) = open_database(&db_path) {
-                            let scanner = WindowsStorageScanner;
-                            if let Ok(summary) =
-                                scan_library(&mut scan_conn, &scanner, &cover_dir, |progress| {
-                                    let _ = handle.emit("library:scan_progress", progress);
-                                })
-                            {
-                                let _ = handle.emit("library:updated", summary);
-                            }
-                        }
-                        scanning.store(false, Ordering::SeqCst);
-                    });
-                }
+                let st = app.state::<AppState>();
+                let _ = spawn_background_scan(app.handle(), &st);
             }
 
             Ok(())
@@ -1537,6 +2584,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_app_info,
             set_auto_rescan,
+            cmd_set_desktop_settings,
+            cmd_consume_pending_open_files,
             cmd_get_theme_settings,
             cmd_set_theme_settings,
             cmd_get_album_accent,
@@ -1552,6 +2601,11 @@ pub fn run() {
             cmd_get_home_feed,
             cmd_get_lyrics,
             cmd_fetch_online_lyrics,
+            cmd_update_track_metadata,
+            cmd_update_album_metadata,
+            cmd_search_musicbrainz,
+            cmd_fetch_musicbrainz_cover,
+            cmd_stage_cover_preview,
             cmd_toggle_favourite,
             cmd_search_library,
             cmd_get_history,
@@ -1562,6 +2616,7 @@ pub fn run() {
             cmd_get_playlist_detail,
             cmd_add_tracks_to_playlist,
             cmd_remove_playlist_track,
+            cmd_move_playlist_track,
             cmd_player_get_state,
             cmd_player_play_track,
             cmd_player_play_tracks,

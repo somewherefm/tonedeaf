@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  GripVertical,
   Heart,
   Pencil,
   Play,
@@ -8,7 +9,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useContextMenuStore } from "../core/contextMenuStore";
 import { formatAlbumRuntime, formatDurationMs } from "../core/format";
 import { useLibraryStore } from "../core/libraryStore";
@@ -25,6 +26,7 @@ export function PlaylistsView() {
   const renamePlaylist = useLibraryStore((s) => s.renamePlaylist);
   const deletePlaylist = useLibraryStore((s) => s.deletePlaylist);
   const removePlaylistTrack = useLibraryStore((s) => s.removePlaylistTrack);
+  const movePlaylistTrack = useLibraryStore((s) => s.movePlaylistTrack);
   const toggleFavourite = useLibraryStore((s) => s.toggleFavourite);
 
   const playTracks = usePlayerStore((s) => s.playTracks);
@@ -35,9 +37,28 @@ export function PlaylistsView() {
   const [newName, setNewName] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
+  const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   if (selectedPlaylist) {
     const { playlist, tracks } = selectedPlaylist;
+
+    const resolveDropIdx = (clientY: number): number | null => {
+      for (let i = 0; i < tracks.length; i++) {
+        const el = rowRefs.current.get(i);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (clientY >= rect.top && clientY <= rect.bottom) return i;
+      }
+      if (tracks.length > 0) {
+        const firstEl = rowRefs.current.get(0);
+        const lastEl = rowRefs.current.get(tracks.length - 1);
+        if (firstEl && clientY < firstEl.getBoundingClientRect().top) return 0;
+        if (lastEl && clientY > lastEl.getBoundingClientRect().bottom) return tracks.length - 1;
+      }
+      return null;
+    };
     return (
       <div className="h-full overflow-y-auto px-8 py-6">
         <button
@@ -149,14 +170,74 @@ export function PlaylistsView() {
           <div className="mt-8 divide-y" style={{ borderColor: "var(--border-subtle)" }}>
             {tracks.map((track, idx) => {
               const isCurrent = track.id === currentTrackId;
+              const isDragged = dragFromIdx === idx;
+              const isDropAbove = dragFromIdx !== null && hoverIdx === idx && dragFromIdx > idx;
+              const isDropBelow = dragFromIdx !== null && hoverIdx === idx && dragFromIdx < idx;
+
               return (
                 <div
                   key={`${track.id}-${idx}`}
-                  onClick={() => void playTracks(tracks, idx, playlist.name)}
+                  ref={(el) => {
+                    if (el) rowRefs.current.set(idx, el);
+                    else rowRefs.current.delete(idx);
+                  }}
+                  onClick={() => {
+                    if (dragFromIdx === null) {
+                      void playTracks(tracks, idx, playlist.name);
+                    }
+                  }}
                   onContextMenu={(e) => openTrackMenu(e, track)}
-                  className="flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-[var(--bg-surface-hover)]"
-                  style={{ backgroundColor: isCurrent ? "var(--accent-soft)" : undefined }}
+                  className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 select-none hover:bg-[var(--bg-surface-hover)] ${
+                    isDragged ? "opacity-45" : ""
+                  }`}
+                  style={{
+                    backgroundColor: isCurrent ? "var(--accent-soft)" : undefined,
+                    boxShadow: isDropAbove
+                      ? "inset 0 2px 0 0 var(--accent)"
+                      : isDropBelow
+                      ? "inset 0 -2px 0 0 var(--accent)"
+                      : undefined,
+                  }}
                 >
+                  <button
+                    type="button"
+                    aria-label="Drag to reorder playlist track"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      setDragFromIdx(idx);
+                      setHoverIdx(idx);
+                    }}
+                    onPointerMove={(e) => {
+                      if (dragFromIdx === null) return;
+                      const next = resolveDropIdx(e.clientY);
+                      if (next !== null && next !== hoverIdx) setHoverIdx(next);
+                    }}
+                    onPointerUp={(e) => {
+                      if (dragFromIdx === null) return;
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                      const from = dragFromIdx;
+                      const to = hoverIdx ?? from;
+                      setDragFromIdx(null);
+                      setHoverIdx(null);
+                      if (from !== to) {
+                        void movePlaylistTrack(playlist.id, from, to);
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      setDragFromIdx(null);
+                      setHoverIdx(null);
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="shrink-0 cursor-grab touch-none rounded p-0.5 opacity-30 transition-opacity group-hover:opacity-85 active:cursor-grabbing"
+                    style={{ color: "var(--text-secondary)" }}
+                    title="Drag to reorder"
+                  >
+                    <GripVertical className="h-3.5 w-3.5" />
+                  </button>
                   <span
                     className="flex w-6 items-center justify-end text-xs tabular-nums"
                     style={{ color: isCurrent ? "var(--accent)" : "var(--text-secondary)" }}

@@ -1,4 +1,4 @@
-import { ArrowLeft, Heart, Play, Shuffle } from "lucide-react";
+import { ArrowLeft, Globe, Heart, Pencil, Play, Shuffle } from "lucide-react";
 import { useContextMenuStore } from "../core/contextMenuStore";
 import { formatAlbumRuntime, formatDurationMs } from "../core/format";
 import { useLibraryStore } from "../core/libraryStore";
@@ -9,6 +9,7 @@ import { TrackActionsMenu } from "./TrackActionsMenu";
 
 export function AlbumDetail() {
   const detail = useLibraryStore((s) => s.selectedAlbum);
+  const openAlbumEditor = useLibraryStore((s) => s.openAlbumEditor);
   const closeAlbum = useLibraryStore((s) => s.closeAlbum);
   const toggleFavourite = useLibraryStore((s) => s.toggleFavourite);
   const playTracks = usePlayerStore((s) => s.playTracks);
@@ -74,6 +75,29 @@ export function AlbumDetail() {
             >
               <Shuffle className="h-4 w-4" />
               Shuffle
+            </button>
+            <button
+              type="button"
+              onClick={() => void openAlbumEditor(album.id)}
+              className="inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors hover:bg-[var(--bg-surface-hover)]"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              {album.title === "Unknown Album" ||
+              album.artist === "Unknown Artist" ||
+              tracks.some((t) => t.artist === "Unknown Artist") ? (
+                <>
+                  <Globe className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                  Identify / Edit Info
+                </>
+              ) : (
+                <>
+                  <Pencil className="h-4 w-4" />
+                  Edit Info
+                </>
+              )}
             </button>
           </div>
         </div>

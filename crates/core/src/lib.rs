@@ -1,6 +1,7 @@
 pub mod db;
 pub mod library;
 pub mod lyrics;
+pub mod metadata_edit;
 pub mod playback;
 pub mod traits;
 

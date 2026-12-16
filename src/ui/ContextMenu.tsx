@@ -16,6 +16,8 @@ export function ContextMenu() {
   const openAlbum = useLibraryStore((s) => s.openAlbum);
   const selectArtist = useLibraryStore((s) => s.selectArtist);
   const albums = useLibraryStore((s) => s.albums);
+  const openTrackEditor = useLibraryStore((s) => s.openTrackEditor);
+  const openAlbumEditor = useLibraryStore((s) => s.openAlbumEditor);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
   const playAlbum = usePlayerStore((s) => s.playAlbum);
@@ -226,6 +228,17 @@ export function ContextMenu() {
             </div>
           )}
 
+          <button
+            type="button"
+            className={itemClass}
+            onClick={() => {
+              openTrackEditor(target.track);
+              close();
+            }}
+          >
+            <span>Edit Metadata & Artwork...</span>
+          </button>
+
           {(target.track.album_id !== null || target.track.artist_id !== null) && (
             <>
               <div
@@ -318,6 +331,17 @@ export function ContextMenu() {
             }}
           >
             <span>Open Album</span>
+          </button>
+
+          <button
+            type="button"
+            className={itemClass}
+            onClick={() => {
+              void openAlbumEditor(target.albumId);
+              close();
+            }}
+          >
+            <span>Edit Album Info & Artwork...</span>
           </button>
         </>
       )}

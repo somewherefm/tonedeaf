@@ -30,7 +30,10 @@ export function SettingsView() {
     scanProgress,
     lastScanSummary,
     autoRescanOnLaunch,
+    autoWatchFolders,
+    musicbrainzEnabled,
     setAutoRescan,
+    setDesktopSettings,
     addFolderDialog,
     removeFolder,
     startScan,
@@ -149,6 +152,36 @@ export function SettingsView() {
               type="checkbox"
               checked={autoRescanOnLaunch}
               onChange={(e) => void setAutoRescan(e.target.checked)}
+              className="h-4 w-4 accent-[var(--accent)]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between border-t pt-3 text-sm" style={{ borderColor: "var(--border-subtle)" }}>
+            <div>
+              <span>Watch music folders automatically</span>
+              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Detect added or changed audio files in the background without manual rescanning.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={autoWatchFolders}
+              onChange={(e) => void setDesktopSettings({ autoWatchFolders: e.target.checked })}
+              className="h-4 w-4 accent-[var(--accent)]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between border-t pt-3 text-sm" style={{ borderColor: "var(--border-subtle)" }}>
+            <div>
+              <span>Enable MusicBrainz metadata lookup</span>
+              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Show online MusicBrainz & Cover Art Archive search inside the Metadata Editor.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={musicbrainzEnabled}
+              onChange={(e) => void setDesktopSettings({ musicbrainzEnabled: e.target.checked })}
               className="h-4 w-4 accent-[var(--accent)]"
             />
           </label>
