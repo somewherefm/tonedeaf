@@ -93,6 +93,7 @@ pub struct QueueSnapshot {
     pub shuffle_enabled: bool,
     pub repeat_mode: RepeatMode,
     pub queue_source: Option<String>,
+    pub mix_start_index: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +104,8 @@ pub struct QueueManager {
     pub shuffle_enabled: bool,
     pub repeat_mode: RepeatMode,
     pub queue_source: Option<String>,
+    pub play_next_tail: Option<usize>,
+    pub mix_start_index: Option<usize>,
 }
 
 impl Default for QueueManager {
@@ -114,6 +117,8 @@ impl Default for QueueManager {
             shuffle_enabled: false,
             repeat_mode: RepeatMode::Off,
             queue_source: None,
+            play_next_tail: None,
+            mix_start_index: None,
         }
     }
 }
@@ -177,6 +182,7 @@ impl QueueManager {
             shuffle_enabled: self.shuffle_enabled,
             repeat_mode: self.repeat_mode,
             queue_source: self.queue_source.clone(),
+            mix_start_index: self.mix_start_index,
         }
     }
 
@@ -189,6 +195,8 @@ impl QueueManager {
     ) -> Option<LibraryTrack> {
         self.items = tracks;
         self.queue_source = source;
+        self.play_next_tail = None;
+        self.mix_start_index = None;
         if let Some(shuf) = force_shuffle {
             self.shuffle_enabled = shuf;
         }
@@ -229,6 +237,8 @@ impl QueueManager {
         }
         let current_raw = self.current_raw_index();
         self.shuffle_enabled = enabled;
+        self.play_next_tail = None;
+        self.mix_start_index = None;
 
         if self.items.is_empty() {
             self.shuffle_order.clear();
@@ -267,14 +277,25 @@ impl QueueManager {
         }
 
         let cur = self.cursor.unwrap_or(0);
-        if self.shuffle_enabled && self.shuffle_order.len() == self.items.len() {
+        let len = self.items.len();
+        let insert_pos = match self.play_next_tail {
+            Some(tail) if tail >= cur && tail < len => (tail + 1).min(len),
+            _ => (cur + 1).min(len),
+        };
+
+        if self.shuffle_enabled && self.shuffle_order.len() == len {
             let new_raw = self.items.len();
             self.items.push(track);
-            let insert_pos = (cur + 1).min(self.shuffle_order.len());
             self.shuffle_order.insert(insert_pos, new_raw);
         } else {
-            let insert_pos = (cur + 1).min(self.items.len());
             self.items.insert(insert_pos, track);
+        }
+
+        self.play_next_tail = Some(insert_pos);
+        if let Some(m) = self.mix_start_index {
+            if insert_pos <= m {
+                self.mix_start_index = Some(m + 1);
+            }
         }
     }
 
@@ -290,12 +311,29 @@ impl QueueManager {
         }
     }
 
+    pub fn append_mix_tracks(&mut self, tracks: Vec<LibraryTrack>) {
+        if tracks.is_empty() {
+            return;
+        }
+        if self.mix_start_index.is_none() {
+            self.mix_start_index = Some(self.items.len());
+        }
+        for track in tracks {
+            let new_raw = self.items.len();
+            self.items.push(track);
+            if self.shuffle_enabled && self.shuffle_order.len() == new_raw {
+                self.shuffle_order.push(new_raw);
+            }
+        }
+    }
+
     pub fn jump_to_active(&mut self, active_pos: usize) -> Option<LibraryTrack> {
         let len = self.items.len();
         if active_pos >= len {
             return None;
         }
         self.cursor = Some(active_pos);
+        self.play_next_tail = None;
         self.current_track().cloned()
     }
 
@@ -318,6 +356,8 @@ impl QueueManager {
         if self.items.is_empty() {
             self.cursor = None;
             self.shuffle_order.clear();
+            self.play_next_tail = None;
+            self.mix_start_index = None;
             return;
         }
 
@@ -326,6 +366,26 @@ impl QueueManager {
                 self.cursor = Some(cur - 1);
             } else if active_pos == cur && cur >= self.items.len() {
                 self.cursor = Some(self.items.len() - 1);
+            }
+        }
+
+        if let Some(tail) = self.play_next_tail {
+            if active_pos == tail {
+                self.play_next_tail = if tail > self.cursor.unwrap_or(0) {
+                    Some(tail - 1)
+                } else {
+                    None
+                };
+            } else if active_pos < tail {
+                self.play_next_tail = Some(tail.saturating_sub(1));
+            }
+        }
+
+        if let Some(m) = self.mix_start_index {
+            if active_pos < m {
+                self.mix_start_index = Some(m.saturating_sub(1));
+            } else if m >= self.items.len() {
+                self.mix_start_index = None;
             }
         }
     }
@@ -358,12 +418,38 @@ impl QueueManager {
                 });
             }
         }
+
+        if let Some(tail) = self.play_next_tail {
+            self.play_next_tail = Some(if tail == from_pos {
+                to_pos
+            } else if from_pos < tail && tail <= to_pos {
+                tail - 1
+            } else if to_pos <= tail && tail < from_pos {
+                tail + 1
+            } else {
+                tail
+            });
+        }
+
+        if let Some(m) = self.mix_start_index {
+            self.mix_start_index = Some(if m == from_pos {
+                to_pos
+            } else if from_pos < m && m <= to_pos {
+                m - 1
+            } else if to_pos <= m && m < from_pos {
+                m + 1
+            } else {
+                m
+            });
+        }
     }
 
     pub fn clear(&mut self) {
         self.items.clear();
         self.shuffle_order.clear();
         self.cursor = None;
+        self.play_next_tail = None;
+        self.mix_start_index = None;
     }
 
     pub fn peek_next(&self) -> Option<LibraryTrack> {
@@ -396,10 +482,17 @@ impl QueueManager {
         }
         let cur = self.cursor.unwrap_or(0);
         if cur + 1 < self.items.len() {
-            self.cursor = Some(cur + 1);
+            let next_cur = cur + 1;
+            self.cursor = Some(next_cur);
+            if let Some(tail) = self.play_next_tail {
+                if next_cur >= tail {
+                    self.play_next_tail = None;
+                }
+            }
             self.current_track().cloned()
         } else if self.repeat_mode == RepeatMode::All {
             self.cursor = Some(0);
+            self.play_next_tail = None;
             self.current_track().cloned()
         } else {
             None
@@ -410,6 +503,7 @@ impl QueueManager {
         if self.items.is_empty() {
             return None;
         }
+        self.play_next_tail = None;
         let cur = self.cursor.unwrap_or(0);
         if cur > 0 {
             self.cursor = Some(cur - 1);
@@ -483,5 +577,40 @@ mod tests {
         // Unshuffle preserves current track
         q.set_shuffle(false);
         assert_eq!(q.current_track().unwrap().id, 4);
+    }
+
+    #[test]
+    fn play_next_preserves_fifo_order_and_mix_divider() {
+        let mut q = QueueManager::default();
+        let t1 = fake_track(1, "One");
+        let t2 = fake_track(2, "Two");
+        q.set_queue(vec![t1.clone(), t2], 0, Some("Lib".into()), None);
+
+        // Consecutive Play Next calls queue A, B, C in order (not C, B, A)
+        q.play_next(fake_track(10, "A"));
+        q.play_next(fake_track(11, "B"));
+        q.play_next(fake_track(12, "C"));
+        assert_eq!(q.advance(false).unwrap().id, 10);
+        assert_eq!(q.advance(false).unwrap().id, 11);
+        assert_eq!(q.advance(false).unwrap().id, 12);
+        assert_eq!(q.advance(false).unwrap().id, 2);
+
+        // Same FIFO behavior while shuffled
+        q.set_queue(vec![fake_track(1, "One"), fake_track(2, "Two")], 0, None, Some(true));
+        let cur_id = q.current_track().unwrap().id;
+        q.play_next(fake_track(20, "X"));
+        q.play_next(fake_track(21, "Y"));
+        assert_eq!(q.advance(false).unwrap().id, 20);
+        assert_eq!(q.advance(false).unwrap().id, 21);
+        assert_ne!(cur_id, 20);
+
+        // Auto-Mix appends below mix_start_index
+        let mut q2 = QueueManager::default();
+        q2.set_queue(vec![t1.clone(), t1.clone()], 0, None, None);
+        q2.append_mix_tracks(vec![fake_track(99, "MixTrack")]);
+        assert_eq!(q2.mix_start_index, Some(2));
+        q2.set_shuffle(true);
+        q2.set_shuffle(false);
+        assert_eq!(q2.current_track().unwrap().id, 1);
     }
 }

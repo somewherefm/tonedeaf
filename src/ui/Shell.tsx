@@ -1,9 +1,11 @@
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { useEffect, useRef } from "react";
 import { useLibraryStore } from "../core/libraryStore";
+import { useNavigationStore } from "../core/navigationStore";
 import { usePlayerStore } from "../core/playerStore";
 import { resolveEffectiveMode, useThemeStore } from "../core/themeStore";
 import { ContextMenu } from "./ContextMenu";
+import { EqualizerPopover } from "./EqualizerPopover";
 import { MainContent } from "./MainContent";
 import { MetadataEditorModal } from "./MetadataEditorModal";
 import { MiniPlayer } from "./MiniPlayer";
@@ -24,9 +26,31 @@ export function Shell() {
   const currentAlbumId = usePlayerStore((s) => s.currentTrack?.album_id ?? null);
   const miniPlayer = usePlayerStore((s) => s.miniPlayer);
   const miniAlwaysOnTop = usePlayerStore((s) => s.miniAlwaysOnTop);
+  const activeSection = usePlayerStore((s) => s.activeSection);
+  const searchQuery = usePlayerStore((s) => s.searchQuery);
+  const selectedAlbumId = useLibraryStore((s) => s.selectedAlbum?.album.id ?? null);
+  const selectedArtistId = useLibraryStore((s) => s.selectedArtistId);
+  const selectedPlaylistId = useLibraryStore((s) => s.selectedPlaylist?.playlist.id ?? null);
 
   const prevMiniRef = useRef(false);
   const savedSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const prevSearchRef = useRef(searchQuery);
+
+  useEffect(() => {
+    const searchChanged = prevSearchRef.current !== searchQuery;
+    prevSearchRef.current = searchQuery;
+    const delay = searchChanged ? 400 : 120;
+    const timer = window.setTimeout(() => {
+      useNavigationStore.getState().record({
+        section: activeSection,
+        albumId: activeSection === "albums" ? selectedAlbumId : null,
+        artistId: activeSection === "artists" ? selectedArtistId : null,
+        playlistId: activeSection === "playlists" ? selectedPlaylistId : null,
+        searchQuery,
+      });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [activeSection, searchQuery, selectedAlbumId, selectedArtistId, selectedPlaylistId]);
 
   useEffect(() => {
     void initTheme();
@@ -40,40 +64,115 @@ export function Shell() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+      const state = usePlayerStore.getState();
+      const ctrlOrMeta = e.ctrlKey || e.metaKey;
+
+      // Alt+Left / Alt+Right browser-style Back & Forward (even when search input is focused)
+      if (e.altKey && !ctrlOrMeta && !e.shiftKey && e.code === "ArrowLeft") {
+        e.preventDefault();
+        if (state.nowPlayingOpen) {
+          state.toggleNowPlaying();
+        } else {
+          void useNavigationStore.getState().goBack();
+        }
+        return;
+      }
+      if (e.altKey && !ctrlOrMeta && !e.shiftKey && e.code === "ArrowRight") {
+        e.preventDefault();
+        void useNavigationStore.getState().goForward();
         return;
       }
 
-      const state = usePlayerStore.getState();
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "m") {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (ctrlOrMeta && e.key.toLowerCase() === "m") {
         e.preventDefault();
         state.toggleMiniPlayer();
+      } else if (ctrlOrMeta && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        if (state.miniPlayer) {
+          state.toggleMiniLyrics();
+        } else {
+          state.toggleNowPlaying();
+        }
+      } else if (ctrlOrMeta && e.code === "ArrowRight" && state.currentTrack) {
+        e.preventDefault();
+        void state.playNext();
+      } else if (ctrlOrMeta && e.code === "ArrowLeft" && state.currentTrack) {
+        e.preventDefault();
+        void state.playPrev();
       } else if (e.code === "Escape" && state.nowPlayingOpen) {
         e.preventDefault();
         state.toggleNowPlaying();
       } else if (e.code === "Space" && state.currentTrack) {
         e.preventDefault();
         void state.togglePlayPause();
-      } else if (e.code === "ArrowRight" && state.currentTrack) {
+      } else if (e.code === "ArrowRight" && !ctrlOrMeta && !e.altKey && state.currentTrack) {
         e.preventDefault();
         void state.seekMs(state.positionMs + 5000);
-      } else if (e.code === "ArrowLeft" && state.currentTrack) {
+      } else if (e.code === "ArrowLeft" && !ctrlOrMeta && !e.altKey && state.currentTrack) {
         e.preventDefault();
         void state.seekMs(Math.max(0, state.positionMs - 5000));
+      } else if (e.code === "ArrowUp" && !ctrlOrMeta && !e.altKey) {
+        e.preventDefault();
+        void state.adjustVolume(0.05);
+      } else if (e.code === "ArrowDown" && !ctrlOrMeta && !e.altKey) {
+        e.preventDefault();
+        void state.adjustVolume(-0.05);
+      } else if (e.code === "KeyM" && !ctrlOrMeta && !e.altKey) {
+        e.preventDefault();
+        void state.toggleMute();
+      } else if (e.code === "KeyS" && !ctrlOrMeta && !e.altKey) {
+        e.preventDefault();
+        void state.toggleShuffle();
+      } else if (e.code === "KeyR" && !ctrlOrMeta && !e.altKey) {
+        e.preventDefault();
+        void state.cycleRepeat();
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        const state = usePlayerStore.getState();
+        if (state.nowPlayingOpen) state.toggleNowPlaying();
+        else void useNavigationStore.getState().goBack();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        void useNavigationStore.getState().goForward();
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
   }, []);
 
   useEffect(() => {
+    let raf1 = 0;
+    let raf2 = 0;
     const apply = () => {
       const root = document.documentElement;
+      root.dataset.transitions = "suspended";
       root.dataset.mode = resolveEffectiveMode(mode);
       root.dataset.palette = palette;
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          delete root.dataset.transitions;
+        });
+      });
     };
 
     apply();
@@ -81,8 +180,16 @@ export function Shell() {
     if (mode === "system") {
       const mq = window.matchMedia("(prefers-color-scheme: dark)");
       mq.addEventListener("change", apply);
-      return () => mq.removeEventListener("change", apply);
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+        mq.removeEventListener("change", apply);
+      };
     }
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [mode, palette]);
 
   useEffect(() => {
@@ -143,6 +250,7 @@ export function Shell() {
       </div>
       <PlayerBar />
       <NowPlayingView />
+      <EqualizerPopover />
       <ContextMenu />
       <MetadataEditorModal />
     </div>

@@ -1,5 +1,9 @@
 mod decoder;
 mod dsp;
+pub mod loudness;
+pub mod wsola;
+
+pub use loudness::analyze_track_loudness;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, Stream, StreamConfig};
@@ -9,15 +13,17 @@ use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
 use std::collections::VecDeque;
+use std::f32::consts::FRAC_PI_2;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tonedeaf_core::traits::{
     AudioDeviceInfo, CoreError, PlaybackStateSnapshot, PlaybackStatus,
 };
 use tonedeaf_core::AudioBackend;
+use wsola::StereoWsola;
 
 #[derive(Debug, Clone, Copy)]
 struct StereoFrame {
@@ -42,6 +48,7 @@ enum EngineCommand {
     Stop { gen_id: u64 },
     SeekMs { position_ms: u64, gen_id: u64 },
     SelectDevice { device_id: Option<String> },
+    SetPlaybackSpeed(f32),
     Shutdown,
 }
 
@@ -52,8 +59,12 @@ struct SharedAudioState {
     playing_track_seq: AtomicU64,
     gapless_transitions: AtomicU64,
     played_frames: AtomicU64,
+    played_ms_fp: AtomicU64,
     device_sample_rate: AtomicU32,
     volume_bits: AtomicU32,
+    volume_curve_exp: AtomicBool,
+    playback_speed_bits: AtomicU32,
+    crossfade_ms: AtomicU32,
     active_rg_bits: AtomicU32,
     next_rg_bits: AtomicU32,
     eq_enabled: AtomicBool,
@@ -118,10 +129,11 @@ impl SharedAudioState {
 }
 
 /// Rust-first audio playback engine (Symphonia + opus-decoder + rubato + CPAL)
-/// with sample-accurate gapless handoff and device hotplug recovery.
+/// with sample-accurate gapless handoff, equal-power crossfade, WSOLA speed, and device hotplug recovery.
 pub struct RustAudioEngine {
     tx: Sender<EngineCommand>,
     shared: Arc<SharedAudioState>,
+    worker_handle: Option<JoinHandle<()>>,
 }
 
 impl Default for RustAudioEngine {
@@ -140,8 +152,12 @@ impl RustAudioEngine {
             playing_track_seq: AtomicU64::new(1),
             gapless_transitions: AtomicU64::new(0),
             played_frames: AtomicU64::new(0),
+            played_ms_fp: AtomicU64::new(0),
             device_sample_rate: AtomicU32::new(48_000),
             volume_bits: AtomicU32::new(0.8f32.to_bits()),
+            volume_curve_exp: AtomicBool::new(false),
+            playback_speed_bits: AtomicU32::new(1.0f32.to_bits()),
+            crossfade_ms: AtomicU32::new(0),
             active_rg_bits: AtomicU32::new(1.0f32.to_bits()),
             next_rg_bits: AtomicU32::new(1.0f32.to_bits()),
             eq_enabled: AtomicBool::new(false),
@@ -153,12 +169,16 @@ impl RustAudioEngine {
         });
 
         let shared_clone = Arc::clone(&shared);
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name("tonedeaf-audio-decode".into())
             .spawn(move || decode_worker(rx, shared_clone))
             .expect("failed to spawn audio decode thread");
 
-        Self { tx, shared }
+        Self {
+            tx,
+            shared,
+            worker_handle: Some(handle),
+        }
     }
 
     /// Monotonically increasing counter incremented whenever a pre-queued gapless track begins playing.
@@ -170,6 +190,9 @@ impl RustAudioEngine {
 impl Drop for RustAudioEngine {
     fn drop(&mut self) {
         let _ = self.tx.send(EngineCommand::Shutdown);
+        if let Some(h) = self.worker_handle.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -180,6 +203,7 @@ impl AudioBackend for RustAudioEngine {
         self.shared.playing_track_seq.store(seq, Ordering::Release);
         self.shared.clear_and_set_track_meta(seq, uri.to_string(), 0);
         self.shared.played_frames.store(0, Ordering::Release);
+        self.shared.played_ms_fp.store(0, Ordering::Release);
         self.shared.eof_reached.store(false, Ordering::Release);
         self.shared.set_status(PlaybackStatus::Playing);
         self.tx
@@ -219,6 +243,7 @@ impl AudioBackend for RustAudioEngine {
         let gen_id = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.shared.set_status(PlaybackStatus::Stopped);
         self.shared.played_frames.store(0, Ordering::Release);
+        self.shared.played_ms_fp.store(0, Ordering::Release);
         if let Ok(mut q) = self.shared.track_meta_queue.lock() {
             q.clear();
         }
@@ -233,6 +258,9 @@ impl AudioBackend for RustAudioEngine {
         self.shared
             .played_frames
             .store(target_frames, Ordering::Release);
+        self.shared
+            .played_ms_fp
+            .store(position_ms.saturating_mul(1000), Ordering::Release);
         self.shared.eof_reached.store(false, Ordering::Release);
         self.tx
             .send(EngineCommand::SeekMs {
@@ -280,6 +308,29 @@ impl AudioBackend for RustAudioEngine {
         Ok(())
     }
 
+    fn set_volume_curve_exponential(&self, enabled: bool) -> Result<(), CoreError> {
+        self.shared
+            .volume_curve_exp
+            .store(enabled, Ordering::Release);
+        Ok(())
+    }
+
+    fn set_playback_speed(&self, speed: f32) -> Result<(), CoreError> {
+        let clamped = speed.clamp(0.5, 2.0);
+        self.shared
+            .playback_speed_bits
+            .store(clamped.to_bits(), Ordering::Release);
+        let _ = self.tx.send(EngineCommand::SetPlaybackSpeed(clamped));
+        Ok(())
+    }
+
+    fn set_crossfade_ms(&self, ms: u32) -> Result<(), CoreError> {
+        self.shared
+            .crossfade_ms
+            .store(ms.min(12_000), Ordering::Release);
+        Ok(())
+    }
+
     fn list_output_devices(&self) -> Result<Vec<AudioDeviceInfo>, CoreError> {
         let host = cpal::default_host();
         let default_name = host.default_output_device().and_then(|d| d.name().ok());
@@ -314,11 +365,10 @@ impl AudioBackend for RustAudioEngine {
     }
 
     fn state(&self) -> PlaybackStateSnapshot {
-        let sr = self.shared.device_sample_rate.load(Ordering::Acquire).max(1) as u64;
-        let frames = self.shared.played_frames.load(Ordering::Acquire);
         let meta = self.shared.active_track_meta();
         let duration_ms = meta.as_ref().map(|m| m.duration_ms).unwrap_or(0);
-        let pos_ms = ((frames * 1000) / sr).min(if duration_ms > 0 { duration_ms } else { u64::MAX });
+        let pos_ms = (self.shared.played_ms_fp.load(Ordering::Acquire) / 1000)
+            .min(if duration_ms > 0 { duration_ms } else { u64::MAX });
         PlaybackStateSnapshot {
             status: self.shared.status_enum(),
             current_uri: meta.map(|m| m.uri),
@@ -383,7 +433,7 @@ fn build_cpal_output(
     };
 
     let cb_shared = Arc::clone(&shared);
-    let ramp_step = 1.0f32 / ((sample_rate as f32 * 0.005).max(32.0));
+    let ramp_step = 1.0f32 / ((sample_rate as f32 * 0.020).max(64.0));
     let mut current_gain = 0.0f32;
     let mut current_rg = f32::from_bits(shared.active_rg_bits.load(Ordering::Acquire));
     let mut last_gen = 0u64;
@@ -497,7 +547,12 @@ fn fill_output_f32(
 
     let status = shared.status_enum();
     let target_vol = if status == PlaybackStatus::Playing {
-        f32::from_bits(shared.volume_bits.load(Ordering::Acquire))
+        let raw = f32::from_bits(shared.volume_bits.load(Ordering::Acquire)).clamp(0.0, 1.0);
+        if shared.volume_curve_exp.load(Ordering::Acquire) {
+            raw * raw * raw
+        } else {
+            raw
+        }
     } else {
         0.0
     };
@@ -534,6 +589,7 @@ fn fill_output_f32(
                     let next_rg = shared.next_rg_bits.load(Ordering::Acquire);
                     shared.active_rg_bits.store(next_rg, Ordering::Release);
                     shared.played_frames.store(0, Ordering::Release);
+                    shared.played_ms_fp.store(0, Ordering::Release);
                     shared
                         .playing_track_seq
                         .store(frame.track_seq, Ordering::Release);
@@ -576,6 +632,10 @@ fn fill_output_f32(
         shared
             .played_frames
             .fetch_add(frames_in_current_track, Ordering::AcqRel);
+        let sr = shared.device_sample_rate.load(Ordering::Acquire).max(1) as f64;
+        let speed = f32::from_bits(shared.playback_speed_bits.load(Ordering::Acquire)).clamp(0.5, 2.0) as f64;
+        let delta_fp = ((frames_in_current_track as f64 * 1_000_000.0 * speed) / sr).round() as u64;
+        shared.played_ms_fp.fetch_add(delta_fp, Ordering::AcqRel);
     }
 
     if status == PlaybackStatus::Playing
@@ -681,16 +741,37 @@ impl ResamplerState {
     }
 }
 
+struct CrossfadeState {
+    next_dec: OpenedDecoder,
+    next_resampler: Option<ResamplerState>,
+    next_seq: u64,
+    total_frames: u64,
+    mixed_frames: u64,
+    handed_off_seq: bool,
+    a_eof: bool,
+    b_eof: bool,
+    b_buf: Vec<[f32; 2]>,
+}
+
 fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
     let mut selected_device: Option<String> = None;
     let mut output: Option<OutputPipeline> = None;
     let mut decoder: Option<OpenedDecoder> = None;
     let mut resampler: Option<ResamplerState> = None;
+    let mut wsola = StereoWsola::new();
+    wsola.set_speed(f32::from_bits(
+        shared.playback_speed_bits.load(Ordering::Acquire),
+    ));
+    let mut crossfade_next: Option<CrossfadeState> = None;
+    let mut decoded_source_frames_a: u64 = 0;
     let mut queued_next_uri: Option<String> = None;
     let mut active_gen = shared.generation.load(Ordering::Acquire);
     let mut decode_seq = shared.playing_track_seq.load(Ordering::Acquire);
 
     let mut raw_frames: Vec<[f32; 2]> = Vec::with_capacity(4096);
+    let mut raw_frames_b: Vec<[f32; 2]> = Vec::with_capacity(4096);
+    let mut stage_a: Vec<[f32; 2]> = Vec::with_capacity(4096);
+    let mut wsola_out: Vec<[f32; 2]> = Vec::with_capacity(4096);
     let mut ready_frames: Vec<(u64, [f32; 2])> = Vec::with_capacity(4096);
     let mut pending_idx = 0usize;
     let mut last_device_poll = Instant::now();
@@ -717,6 +798,9 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
             match cmd {
                 EngineCommand::Shutdown => return,
                 EngineCommand::Pause | EngineCommand::Resume => {}
+                EngineCommand::SetPlaybackSpeed(speed) => {
+                    wsola.set_speed(speed);
+                }
                 EngineCommand::QueueNext { uri } => {
                     queued_next_uri = uri;
                 }
@@ -724,6 +808,9 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                     active_gen = gen_id;
                     decoder = None;
                     resampler = None;
+                    crossfade_next = None;
+                    decoded_source_frames_a = 0;
+                    wsola.reset();
                     queued_next_uri = None;
                     ready_frames.clear();
                     pending_idx = 0;
@@ -747,6 +834,9 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                 EngineCommand::PlayUri { uri, gen_id, seq } => {
                     active_gen = gen_id;
                     decode_seq = seq;
+                    crossfade_next = None;
+                    decoded_source_frames_a = 0;
+                    wsola.reset();
                     ready_frames.clear();
                     pending_idx = 0;
 
@@ -781,6 +871,8 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                 }
                 EngineCommand::SeekMs { position_ms, gen_id } => {
                     active_gen = gen_id;
+                    crossfade_next = None;
+                    wsola.reset();
                     ready_frames.clear();
                     pending_idx = 0;
                     if let Some(res) = resampler.as_mut() {
@@ -788,10 +880,15 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                     }
                     if let Some(dec) = decoder.as_mut() {
                         if let Ok(actual_ms) = dec.seek_ms(position_ms) {
+                            decoded_source_frames_a =
+                                (actual_ms * dec.sample_rate as u64) / 1000;
                             let sr = shared.device_sample_rate.load(Ordering::Acquire).max(1) as u64;
                             shared
                                 .played_frames
                                 .store((actual_ms * sr) / 1000, Ordering::Release);
+                            shared
+                                .played_ms_fp
+                                .store(actual_ms.saturating_mul(1000), Ordering::Release);
                         }
                     }
                 }
@@ -874,27 +971,175 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
 
         ready_frames.clear();
         pending_idx = 0;
+        stage_a.clear();
+        wsola_out.clear();
+
+        // Check if equal-power crossfade should start now
+        let cf_ms = shared.crossfade_ms.load(Ordering::Acquire);
+        if cf_ms > 0
+            && crossfade_next.is_none()
+            && queued_next_uri.is_some()
+            && dec.duration_ms > (cf_ms as u64) * 2
+        {
+            let decoded_ms_a = (decoded_source_frames_a * 1000) / dec.sample_rate.max(1) as u64;
+            if dec.duration_ms.saturating_sub(decoded_ms_a) <= cf_ms as u64 {
+                if let Some(next_uri) = queued_next_uri.take() {
+                    if let Ok(next_dec) = OpenedDecoder::open(&next_uri) {
+                        let next_seq = shared.next_track_seq.fetch_add(1, Ordering::AcqRel) + 1;
+                        shared.push_track_meta(next_seq, next_uri, next_dec.duration_ms);
+                        let next_resampler = if next_dec.sample_rate != out_pipe.sample_rate {
+                            ResamplerState::new(next_dec.sample_rate, out_pipe.sample_rate).ok()
+                        } else {
+                            None
+                        };
+                        let total_cf_frames =
+                            ((cf_ms as u64) * out_pipe.sample_rate as u64 / 1000).max(1);
+                        crossfade_next = Some(CrossfadeState {
+                            next_dec,
+                            next_resampler,
+                            next_seq,
+                            total_frames: total_cf_frames,
+                            mixed_frames: 0,
+                            handed_off_seq: false,
+                            a_eof: false,
+                            b_eof: false,
+                            b_buf: Vec::with_capacity(4096),
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(mut cf) = crossfade_next.take() {
+            match dec.next_stereo_frames(&mut raw_frames) {
+                Ok(true) => {
+                    decoded_source_frames_a += raw_frames.len() as u64;
+                    if let Some(res) = resampler.as_mut() {
+                        if res.push_and_process(&raw_frames, &mut stage_a).is_err() {
+                            stage_a.extend_from_slice(&raw_frames);
+                        }
+                    } else {
+                        stage_a.extend_from_slice(&raw_frames);
+                    }
+                }
+                Ok(false) | Err(_) => {
+                    cf.a_eof = true;
+                    if let Some(res) = resampler.as_mut() {
+                        let _ = res.flush(&mut stage_a);
+                    }
+                }
+            }
+
+            let target_len = stage_a.len().max(1024);
+            while cf.b_buf.len() < target_len && !cf.b_eof {
+                match cf.next_dec.next_stereo_frames(&mut raw_frames_b) {
+                    Ok(true) => {
+                        if let Some(res) = cf.next_resampler.as_mut() {
+                            if res.push_and_process(&raw_frames_b, &mut cf.b_buf).is_err() {
+                                cf.b_buf.extend_from_slice(&raw_frames_b);
+                            }
+                        } else {
+                            cf.b_buf.extend_from_slice(&raw_frames_b);
+                        }
+                    }
+                    Ok(false) | Err(_) => {
+                        cf.b_eof = true;
+                        if let Some(res) = cf.next_resampler.as_mut() {
+                            let _ = res.flush(&mut cf.b_buf);
+                        }
+                    }
+                }
+            }
+
+            let mix_count = if cf.a_eof {
+                cf.b_buf.len()
+            } else {
+                stage_a.len().min(cf.b_buf.len().max(stage_a.len()))
+            };
+
+            let mut mixed: Vec<[f32; 2]> = Vec::with_capacity(mix_count);
+            let mut seq_marks: Vec<u64> = Vec::with_capacity(mix_count);
+            let b_avail = mix_count.min(cf.b_buf.len());
+            for i in 0..mix_count {
+                let fa = if i < stage_a.len() {
+                    stage_a[i]
+                } else {
+                    [0.0, 0.0]
+                };
+                let fb = if i < b_avail { cf.b_buf[i] } else { [0.0, 0.0] };
+                let t = (cf.mixed_frames as f32 / cf.total_frames as f32).clamp(0.0, 1.0);
+                let angle = t * FRAC_PI_2;
+                let ga = if cf.a_eof && i >= stage_a.len() {
+                    0.0
+                } else {
+                    angle.cos()
+                };
+                let gb = angle.sin();
+                mixed.push([fa[0] * ga + fb[0] * gb, fa[1] * ga + fb[1] * gb]);
+                if t >= 0.5 || cf.a_eof {
+                    cf.handed_off_seq = true;
+                }
+                seq_marks.push(if cf.handed_off_seq {
+                    cf.next_seq
+                } else {
+                    decode_seq
+                });
+                cf.mixed_frames += 1;
+            }
+            cf.b_buf.drain(..b_avail);
+
+            wsola.process(&mixed, &mut wsola_out);
+            let final_seq = if cf.handed_off_seq {
+                cf.next_seq
+            } else {
+                decode_seq
+            };
+            if wsola.is_passthrough() {
+                for (f, s) in wsola_out.iter().zip(seq_marks.iter()) {
+                    ready_frames.push((*s, *f));
+                }
+            } else {
+                ready_frames.extend(wsola_out.iter().map(|&f| (final_seq, f)));
+            }
+
+            if cf.a_eof || cf.mixed_frames >= cf.total_frames {
+                // Promote Track B to active decoder
+                decode_seq = cf.next_seq;
+                decoded_source_frames_a = 0;
+                resampler = cf.next_resampler;
+                decoder = Some(cf.next_dec);
+                if !cf.b_buf.is_empty() {
+                    wsola_out.clear();
+                    wsola.process(&cf.b_buf, &mut wsola_out);
+                    ready_frames.extend(wsola_out.iter().map(|&f| (decode_seq, f)));
+                }
+            } else {
+                crossfade_next = Some(cf);
+            }
+            continue;
+        }
 
         match dec.next_stereo_frames(&mut raw_frames) {
             Ok(true) => {
+                decoded_source_frames_a += raw_frames.len() as u64;
                 if let Some(res) = resampler.as_mut() {
-                    let mut tmp = Vec::with_capacity(raw_frames.len());
-                    if res.push_and_process(&raw_frames, &mut tmp).is_ok() {
-                        ready_frames.extend(tmp.into_iter().map(|f| (decode_seq, f)));
-                    } else {
-                        ready_frames.extend(raw_frames.iter().map(|&f| (decode_seq, f)));
+                    if res.push_and_process(&raw_frames, &mut stage_a).is_err() {
+                        stage_a.extend_from_slice(&raw_frames);
                     }
                 } else {
-                    ready_frames.extend(raw_frames.iter().map(|&f| (decode_seq, f)));
+                    stage_a.extend_from_slice(&raw_frames);
                 }
+                wsola.process(&stage_a, &mut wsola_out);
+                ready_frames.extend(wsola_out.iter().map(|&f| (decode_seq, f)));
             }
             Ok(false) => {
                 // Flush trailing resampled frames of Track A before gapless handoff
                 if let Some(res) = resampler.as_mut() {
-                    let mut flushed = Vec::new();
-                    if res.flush(&mut flushed).is_ok() {
-                        ready_frames.extend(flushed.into_iter().map(|f| (decode_seq, f)));
-                    }
+                    let _ = res.flush(&mut stage_a);
+                }
+                if !stage_a.is_empty() {
+                    wsola.process(&stage_a, &mut wsola_out);
+                    ready_frames.extend(wsola_out.iter().map(|&f| (decode_seq, f)));
                 }
 
                 // Attempt sample-accurate gapless handoff into queued_next_uri
@@ -904,6 +1149,7 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                             let next_seq =
                                 shared.next_track_seq.fetch_add(1, Ordering::AcqRel) + 1;
                             decode_seq = next_seq;
+                            decoded_source_frames_a = 0;
                             shared.push_track_meta(next_seq, next_uri, next_dec.duration_ms);
                             resampler = if next_dec.sample_rate != out_pipe.sample_rate {
                                 ResamplerState::new(next_dec.sample_rate, out_pipe.sample_rate).ok()
@@ -1005,8 +1251,12 @@ mod tests {
             playing_track_seq: AtomicU64::new(1),
             gapless_transitions: AtomicU64::new(0),
             played_frames: AtomicU64::new(0),
+            played_ms_fp: AtomicU64::new(0),
             device_sample_rate: AtomicU32::new(48_000),
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
+            volume_curve_exp: AtomicBool::new(false),
+            playback_speed_bits: AtomicU32::new(1.0f32.to_bits()),
+            crossfade_ms: AtomicU32::new(0),
             active_rg_bits: AtomicU32::new(1.0f32.to_bits()),
             next_rg_bits: AtomicU32::new(1.0f32.to_bits()),
             eq_enabled: AtomicBool::new(false),

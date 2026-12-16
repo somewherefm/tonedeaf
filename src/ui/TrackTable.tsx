@@ -60,11 +60,8 @@ export function TrackTable({ title, tracks, emptyMessage }: TrackTableProps) {
 
   return (
     <div className="flex h-full flex-col">
-      <div
-        className="flex shrink-0 items-baseline gap-3 border-b px-8 py-4"
-        style={{ borderColor: "var(--border-subtle)" }}
-      >
-        <h2 className="text-2xl font-bold tracking-tight">{title}</h2>
+      <div className="flex shrink-0 items-baseline gap-3 px-8 pt-6 pb-3">
+        <h2 className="text-3xl font-bold tracking-tight">{title}</h2>
         <span className="text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
           {tracks.length}
         </span>
@@ -124,9 +121,13 @@ export function TrackTable({ title, tracks, emptyMessage }: TrackTableProps) {
                       width: "100%",
                       height: `${vRow.size}px`,
                       transform: `translateY(${vRow.start}px)`,
-                      backgroundColor: isCurrent ? "var(--accent-soft)" : undefined,
+                      backgroundColor: isCurrent
+                        ? "var(--accent-soft)"
+                        : vRow.index % 2 === 1
+                        ? "color-mix(in srgb, var(--bg-surface) 55%, transparent)"
+                        : undefined,
                     }}
-                    className="flex cursor-pointer items-center gap-3 rounded-lg px-2 transition-colors hover:bg-[var(--bg-surface-hover)]"
+                    className="group flex cursor-pointer items-center gap-3 rounded-lg px-2 transition-colors hover:bg-[var(--bg-surface-hover)]"
                   >
                     <div className="relative h-9 w-9 shrink-0 overflow-hidden rounded">
                       <CoverArt hash={track.cover_hash} alt={track.album} size={300} />
@@ -157,7 +158,7 @@ export function TrackTable({ title, tracks, emptyMessage }: TrackTableProps) {
                     </p>
 
                     <span
-                      className="hidden w-16 text-center text-[10px] font-medium sm:inline-block"
+                      className="hidden w-16 text-center text-[10px] font-medium opacity-0 transition-opacity group-hover:opacity-100 sm:inline-block"
                       style={{ color: "var(--text-secondary)" }}
                     >
                       {track.codec}
@@ -176,7 +177,11 @@ export function TrackTable({ title, tracks, emptyMessage }: TrackTableProps) {
                         e.stopPropagation();
                         void toggleFavourite(track.id);
                       }}
-                      className="p-1.5 opacity-75 hover:opacity-100"
+                      className={`p-1.5 transition-opacity ${
+                        track.is_favourite
+                          ? "opacity-90 hover:opacity-100"
+                          : "opacity-0 group-hover:opacity-75 hover:!opacity-100"
+                      }`}
                       title="Toggle Favourite"
                     >
                       <Heart
@@ -188,7 +193,7 @@ export function TrackTable({ title, tracks, emptyMessage }: TrackTableProps) {
                       />
                     </button>
 
-                    <TrackActionsMenu trackId={track.id} />
+                    <TrackActionsMenu trackId={track.id} revealOnGroupHover />
 
                     <span
                       className="w-12 text-right text-xs tabular-nums"

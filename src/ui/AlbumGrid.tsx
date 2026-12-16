@@ -22,7 +22,9 @@ export function AlbumGrid() {
   const openAlbumMenu = useContextMenuStore((s) => s.openAlbumMenu);
 
   const parentRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(960);
+  const [scrollMargin, setScrollMargin] = useState(0);
 
   useEffect(() => {
     const el = parentRef.current;
@@ -31,10 +33,16 @@ export function AlbumGrid() {
       for (const entry of entries) {
         setContainerWidth(entry.contentRect.width);
       }
+      if (headerRef.current) {
+        setScrollMargin(headerRef.current.offsetHeight);
+      }
     });
     obs.observe(el);
+    if (headerRef.current) {
+      setScrollMargin(headerRef.current.offsetHeight);
+    }
     return () => obs.disconnect();
-  }, []);
+  }, [albums.length]);
 
   const minCardWidth = density === "compact" ? 156 : 196;
   const gap = density === "compact" ? 16 : 22;
@@ -55,6 +63,7 @@ export function AlbumGrid() {
     count: rows.length,
     getScrollElement: () => parentRef.current,
     estimateSize: () => estimatedRowHeight,
+    scrollMargin,
     overscan: 3,
   });
 
@@ -81,19 +90,19 @@ export function AlbumGrid() {
   }
 
   return (
-    <div className="flex h-full flex-col">
+    <div ref={parentRef} className="h-full overflow-y-auto px-8 py-6">
       <div
-        className="flex shrink-0 items-center justify-between border-b px-8 py-4"
-        style={{ borderColor: "var(--border-subtle)" }}
+        ref={headerRef}
+        className="flex items-center justify-between pb-5"
       >
         <div className="flex items-baseline gap-3">
-          <h2 className="text-2xl font-bold tracking-tight">Albums</h2>
+          <h2 className="text-3xl font-bold tracking-tight">Albums</h2>
           <span className="text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
             {albums.length}
           </span>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <CustomSelect<AlbumSort>
             value={albumSort}
             align="right"
@@ -123,30 +132,29 @@ export function AlbumGrid() {
         </div>
       </div>
 
-      <div ref={parentRef} className="min-h-0 flex-1 overflow-y-auto px-8 py-6">
-        <div
-          style={{
-            height: `${virtualizer.getTotalSize()}px`,
-            width: "100%",
-            position: "relative",
-          }}
-        >
-          {virtualizer.getVirtualItems().map((virtualRow) => {
-            const rowAlbums = rows[virtualRow.index];
-            return (
-              <div
-                key={virtualRow.key}
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  width: "100%",
-                  transform: `translateY(${virtualRow.start}px)`,
-                  display: "grid",
-                  gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-                  gap: `${gap}px`,
-                }}
-              >
+      <div
+        style={{
+          height: `${virtualizer.getTotalSize()}px`,
+          width: "100%",
+          position: "relative",
+        }}
+      >
+        {virtualizer.getVirtualItems().map((virtualRow) => {
+          const rowAlbums = rows[virtualRow.index];
+          return (
+            <div
+              key={virtualRow.key}
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                transform: `translateY(${virtualRow.start - scrollMargin}px)`,
+                display: "grid",
+                gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                gap: `${gap}px`,
+              }}
+            >
                 {rowAlbums.map((album) => (
                   <button
                     key={album.id}
@@ -185,9 +193,8 @@ export function AlbumGrid() {
                   </button>
                 ))}
               </div>
-            );
-          })}
-        </div>
+          );
+        })}
       </div>
     </div>
   );

@@ -5,9 +5,13 @@ import { usePlayerStore } from "../core/playerStore";
 
 interface TrackActionsMenuProps {
   trackId: number;
+  revealOnGroupHover?: boolean;
 }
 
-export function TrackActionsMenu({ trackId }: TrackActionsMenuProps) {
+export function TrackActionsMenu({
+  trackId,
+  revealOnGroupHover = false,
+}: TrackActionsMenuProps) {
   const [open, setOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
@@ -43,7 +47,13 @@ export function TrackActionsMenu({ trackId }: TrackActionsMenuProps) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="rounded p-1 opacity-60 hover:opacity-100"
+        className={`rounded p-1 transition-opacity ${
+          revealOnGroupHover
+            ? open
+              ? "opacity-100"
+              : "opacity-0 group-hover:opacity-75 hover:!opacity-100"
+            : "opacity-60 hover:opacity-100"
+        }`}
         title="Track Actions"
       >
         <MoreHorizontal className="h-4 w-4" />

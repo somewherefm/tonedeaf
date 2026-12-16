@@ -1,5 +1,6 @@
 export type LibrarySection =
   | "home"
+  | "stats"
   | "albums"
   | "artists"
   | "tracks"
@@ -7,6 +8,8 @@ export type LibrarySection =
   | "history"
   | "playlists"
   | "settings";
+
+export type RightDrawerTab = "queue" | "lyrics";
 
 export type TrackSortField =
   | "title"
@@ -42,6 +45,7 @@ export interface LyricsResult {
   synced: boolean;
   lines: LyricLine[];
   source: string;
+  offset_ms?: number;
 }
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -220,6 +224,7 @@ export interface QueueSnapshot {
   shuffle_enabled: boolean;
   repeat_mode: RepeatMode;
   queue_source: string | null;
+  mix_start_index?: number | null;
 }
 
 export interface PlaylistSummary {
@@ -247,11 +252,65 @@ export interface EqSettingsPayload {
   enabled: boolean;
   gains_db: number[];
   preset: string;
+  device_key?: string;
+  device_label?: string;
+  custom_presets?: Record<string, number[]>;
+}
+
+export interface AudioPrefsPayload {
+  playback_speed: number;
+  crossfade_ms: number;
+  exponential_volume: boolean;
+  auto_mix_enabled: boolean;
+}
+
+export interface UnparsableFile {
+  id: number;
+  path: string;
+  reason: string;
+  detected_at: number;
+}
+
+export interface LoudnessProgress {
+  analyzed: number;
+  total: number;
+  current_title: string;
+}
+
+export interface M3uImportSummary {
+  playlist: PlaylistSummary;
+  imported_count: number;
+  skipped_count: number;
+}
+
+export interface DailyPlayCount {
+  date: string;
+  count: number;
+}
+
+export interface ArtistPlayStat {
+  artist_id: number;
+  name: string;
+  plays: number;
+}
+
+export interface ListeningStats {
+  total_plays: number;
+  total_listening_ms: number;
+  daily_counts: DailyPlayCount[];
+  hourly_counts: number[];
+  weekday_counts: number[];
+  top_artists: ArtistPlayStat[];
+}
+
+export interface MetadataUpdateResult {
+  deferred: boolean;
 }
 
 export interface ArtworkAccent {
   light_hex: string;
   dark_hex: string;
+  mesh_hexes?: string[];
 }
 
 export interface ThemeSettingsPayload {

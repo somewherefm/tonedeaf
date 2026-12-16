@@ -37,6 +37,8 @@ pub struct ScanSummary {
 pub struct ArtworkAccent {
     pub light_hex: String,
     pub dark_hex: String,
+    #[serde(default)]
+    pub mesh_hexes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -175,26 +177,29 @@ fn parse_replaygain_peak(tag: &Tag, key: ItemKey) -> Option<f64> {
     tag.get_string(&key)?.trim().parse::<f64>().ok()
 }
 
-fn extract_track_metadata_inner(path: &Path, include_folder_cover: bool) -> ExtractedTrack {
+fn extract_track_metadata_inner(
+    path: &Path,
+    include_folder_cover: bool,
+) -> (ExtractedTrack, Option<String>) {
     let mut track = fallback_metadata(path);
 
     let probe = match Probe::open(path) {
         Ok(p) => p.options(ParseOptions::new().read_properties(true)),
-        Err(_) => {
+        Err(e) => {
             if include_folder_cover {
                 track.cover_bytes = find_folder_cover(path);
             }
-            return track;
+            return (track, Some(format!("open failed: {e}")));
         }
     };
 
     let tagged_file = match probe.read() {
         Ok(tf) => tf,
-        Err(_) => {
+        Err(e) => {
             if include_folder_cover {
                 track.cover_bytes = find_folder_cover(path);
             }
-            return track;
+            return (track, Some(format!("unreadable audio tags/container: {e}")));
         }
     };
 
@@ -253,12 +258,12 @@ fn extract_track_metadata_inner(path: &Path, include_folder_cover: bool) -> Extr
         track.cover_bytes = find_folder_cover(path);
     }
 
-    track
+    (track, None)
 }
 
 /// Reads tags, stream properties, and cover art via `lofty`, falling back cleanly on malformed/missing tags.
 pub fn extract_track_metadata(path: &Path) -> ExtractedTrack {
-    extract_track_metadata_inner(path, true)
+    extract_track_metadata_inner(path, true).0
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -475,7 +480,12 @@ pub fn extract_artwork_accent(cover_path: &Path) -> Option<ArtworkAccent> {
     let mut fallback_b = 0.0f64;
     let mut fallback_count = 0.0f64;
 
-    for px in img.pixels() {
+    let mut quad_sum = [[0.0f64; 3]; 4];
+    let mut quad_wt = [0.0f64; 4];
+    let half_w = (img.width() / 2).max(1);
+    let half_h = (img.height() / 2).max(1);
+
+    for (x, y, px) in img.enumerate_pixels() {
         let r = px[0] as f64 / 255.0;
         let g = px[1] as f64 / 255.0;
         let b = px[2] as f64 / 255.0;
@@ -488,6 +498,17 @@ pub fn extract_artwork_accent(cover_path: &Path) -> Option<ArtworkAccent> {
         let min_c = r.min(g).min(b);
         let sat = if max_c > 0.0 { (max_c - min_c) / max_c } else { 0.0 };
         let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        let q_idx = (if x >= half_w { 1 } else { 0 }) + (if y >= half_h { 2 } else { 0 });
+        let q_weight = if luma > 0.05 && luma < 0.96 {
+            sat * sat + 0.06
+        } else {
+            0.02
+        };
+        quad_sum[q_idx][0] += r * q_weight;
+        quad_sum[q_idx][1] += g * q_weight;
+        quad_sum[q_idx][2] += b * q_weight;
+        quad_wt[q_idx] += q_weight;
+
         if luma < 0.08 || luma > 0.94 || sat < 0.15 {
             continue;
         }
@@ -514,9 +535,39 @@ pub fn extract_artwork_accent(cover_path: &Path) -> Option<ArtworkAccent> {
         return None;
     };
 
+    let mut mesh_hexes = Vec::with_capacity(4);
+    for q in 0..4 {
+        let mut rgb = if quad_wt[q] > 0.0 {
+            [
+                (quad_sum[q][0] / quad_wt[q]) as f32,
+                (quad_sum[q][1] / quad_wt[q]) as f32,
+                (quad_sum[q][2] / quad_wt[q]) as f32,
+            ]
+        } else {
+            base
+        };
+        // Keep ambient mesh stops atmospheric & rich without washing out UI text.
+        for _ in 0..16 {
+            let lum = relative_luminance(rgb);
+            if lum < 0.10 {
+                rgb = [
+                    (rgb[0] + 0.04).min(1.0),
+                    (rgb[1] + 0.04).min(1.0),
+                    (rgb[2] + 0.04).min(1.0),
+                ];
+            } else if lum > 0.34 {
+                rgb = [rgb[0] * 0.85, rgb[1] * 0.85, rgb[2] * 0.85];
+            } else {
+                break;
+            }
+        }
+        mesh_hexes.push(rgb_to_hex(rgb));
+    }
+
     Some(ArtworkAccent {
         light_hex: rgb_to_hex(clamp_luminance_for_light_bg(base)),
         dark_hex: rgb_to_hex(clamp_luminance_for_dark_bg(base)),
+        mesh_hexes,
     })
 }
 
@@ -742,12 +793,14 @@ enum ScanWorkItem {
     },
     UpdateExisting {
         raw_path: String,
+        path_norm: String,
         existing_id: i64,
         folder_id: i64,
         file_size: i64,
         mtime: i64,
         extracted: ExtractedTrack,
         cover_hash: Option<String>,
+        parse_error: Option<String>,
     },
     NewOrMoved {
         raw_path: String,
@@ -757,9 +810,11 @@ enum ScanWorkItem {
         mtime: i64,
         extracted: ExtractedTrack,
         cover_hash: Option<String>,
+        parse_error: Option<String>,
     },
     Error {
         raw_path: String,
+        reason: String,
     },
 }
 
@@ -859,10 +914,11 @@ where
                     let path_obj = PathBuf::from(raw_path);
                     let meta = match fs::metadata(&path_obj) {
                         Ok(m) => m,
-                        Err(_) => {
+                        Err(e) => {
                             if tx_chan
                                 .send(ScanWorkItem::Error {
                                     raw_path: raw_path.clone(),
+                                    reason: format!("stat failed: {e}"),
                                 })
                                 .is_err()
                             {
@@ -894,23 +950,25 @@ where
                                 }
                             }
                         } else {
-                            let extracted = extract_track_metadata_inner(&path_obj, false);
+                            let (extracted, parse_error) = extract_track_metadata_inner(&path_obj, false);
                             let cover_hash = match extracted.cover_bytes.as_deref() {
                                 Some(b) => cover_ref.ensure_cached(b),
                                 None => cover_ref.get_or_cache_folder_cover(&path_obj),
                             };
                             ScanWorkItem::UpdateExisting {
                                 raw_path: raw_path.clone(),
+                                path_norm,
                                 existing_id: existing.id,
                                 folder_id: *folder_id,
                                 file_size,
                                 mtime,
                                 extracted,
                                 cover_hash,
+                                parse_error,
                             }
                         }
                     } else {
-                        let extracted = extract_track_metadata_inner(&path_obj, false);
+                        let (extracted, parse_error) = extract_track_metadata_inner(&path_obj, false);
                         let cover_hash = match extracted.cover_bytes.as_deref() {
                             Some(b) => cover_ref.ensure_cached(b),
                             None => cover_ref.get_or_cache_folder_cover(&path_obj),
@@ -923,6 +981,7 @@ where
                             mtime,
                             extracted,
                             cover_hash,
+                            parse_error,
                         }
                     };
 
@@ -1002,7 +1061,8 @@ where
 
         for (processed_idx, item) in receiver.into_iter().enumerate() {
             match item {
-                ScanWorkItem::Error { raw_path } => {
+                ScanWorkItem::Error { raw_path, reason } => {
+                    let _ = crate::db::upsert_unparsable_file(&tx, &raw_path, &reason);
                     if processed_idx % 25 == 0 || processed_idx + 1 == total_files {
                         on_progress(ScanProgress {
                             scanned: processed_idx + 1,
@@ -1038,13 +1098,20 @@ where
                 }
                 ScanWorkItem::UpdateExisting {
                     raw_path,
+                    path_norm,
                     existing_id,
                     folder_id,
                     file_size,
                     mtime,
                     extracted,
                     cover_hash,
+                    parse_error,
                 } => {
+                    if let Some(ref reason) = parse_error {
+                        let _ = crate::db::upsert_unparsable_file(&tx, &raw_path, reason);
+                    } else {
+                        let _ = crate::db::clear_unparsable_path(&tx, &path_norm);
+                    }
                     if processed_idx % 25 == 0 || processed_idx + 1 == total_files {
                         on_progress(ScanProgress {
                             scanned: processed_idx + 1,
@@ -1129,7 +1196,13 @@ where
                     mtime,
                     extracted,
                     cover_hash,
+                    parse_error,
                 } => {
+                    if let Some(ref reason) = parse_error {
+                        let _ = crate::db::upsert_unparsable_file(&tx, &raw_path, reason);
+                    } else {
+                        let _ = crate::db::clear_unparsable_path(&tx, &path_norm);
+                    }
                     if processed_idx % 25 == 0 || processed_idx + 1 == total_files {
                         on_progress(ScanProgress {
                             scanned: processed_idx + 1,

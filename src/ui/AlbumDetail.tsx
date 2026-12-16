@@ -79,7 +79,14 @@ export function AlbumDetail() {
             <button
               type="button"
               onClick={() => void openAlbumEditor(album.id)}
-              className="inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors hover:bg-[var(--bg-surface-hover)]"
+              title={
+                album.title === "Unknown Album" ||
+                album.artist === "Unknown Artist" ||
+                tracks.some((t) => t.artist === "Unknown Artist")
+                  ? "Identify / Edit Info"
+                  : "Edit Info"
+              }
+              className="flex h-9 w-9 items-center justify-center rounded-full border transition-colors hover:bg-[var(--bg-surface-hover)]"
               style={{
                 backgroundColor: "var(--bg-surface)",
                 borderColor: "var(--border-subtle)",
@@ -88,15 +95,9 @@ export function AlbumDetail() {
               {album.title === "Unknown Album" ||
               album.artist === "Unknown Artist" ||
               tracks.some((t) => t.artist === "Unknown Artist") ? (
-                <>
-                  <Globe className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                  Identify / Edit Info
-                </>
+                <Globe className="h-4 w-4" style={{ color: "var(--accent)" }} />
               ) : (
-                <>
-                  <Pencil className="h-4 w-4" />
-                  Edit Info
-                </>
+                <Pencil className="h-4 w-4" />
               )}
             </button>
           </div>
@@ -119,7 +120,7 @@ export function AlbumDetail() {
                   Disc {disc}
                 </h3>
               )}
-              <div className="divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+              <div className="space-y-0.5">
                 {discTracks.map((track, idx) => {
                   const isCurrent = track.id === currentTrackId;
                   const globalIdx = tracks.findIndex((t) => t.id === track.id);
@@ -130,7 +131,11 @@ export function AlbumDetail() {
                       onContextMenu={(e) => openTrackMenu(e, track)}
                       className="group flex cursor-pointer items-center gap-4 rounded-lg px-3 py-2.5 transition-colors hover:bg-[var(--bg-surface-hover)]"
                       style={{
-                        backgroundColor: isCurrent ? "var(--accent-soft)" : undefined,
+                        backgroundColor: isCurrent
+                          ? "var(--accent-soft)"
+                          : idx % 2 === 1
+                          ? "color-mix(in srgb, var(--bg-surface) 55%, transparent)"
+                          : undefined,
                       }}
                     >
                       <span
@@ -159,7 +164,7 @@ export function AlbumDetail() {
                       </div>
 
                       <span
-                        className="hidden rounded px-1.5 py-0.5 text-[10px] font-medium sm:inline-block"
+                        className="hidden rounded px-1.5 py-0.5 text-[10px] font-medium opacity-0 transition-opacity group-hover:opacity-100 sm:inline-block"
                         style={{
                           backgroundColor: "var(--bg-sidebar)",
                           color: "var(--text-secondary)",
@@ -175,7 +180,11 @@ export function AlbumDetail() {
                           e.stopPropagation();
                           void toggleFavourite(track.id);
                         }}
-                        className="p-1 opacity-70 hover:opacity-100"
+                        className={`p-1 transition-opacity ${
+                          track.is_favourite
+                            ? "opacity-90 hover:opacity-100"
+                            : "opacity-0 group-hover:opacity-75 hover:!opacity-100"
+                        }`}
                         title="Toggle Favourite"
                       >
                         <Heart
@@ -187,7 +196,7 @@ export function AlbumDetail() {
                         />
                       </button>
 
-                      <TrackActionsMenu trackId={track.id} />
+                      <TrackActionsMenu trackId={track.id} revealOnGroupHover />
 
                       <span
                         className="w-12 text-right text-xs tabular-nums"

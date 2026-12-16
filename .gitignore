@@ -3,11 +3,24 @@ node_modules/
 dist/
 target/
 src-tauri/target/
+*.tsbuildinfo
+.vite/
 
 # Environment & IDE
+.env
+.env.*
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
 *.log
 
-# Reference clones inside research
+# Local tooling & knowledge graph cache
+.agents/
+graphify-out/
+
+# Research clones, raw inspiration & scratch prompts
 research/_mornye_ref/
+research/_refs/
+research/inspo/
+research/prompt.txt

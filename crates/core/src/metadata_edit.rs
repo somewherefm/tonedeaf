@@ -394,6 +394,269 @@ pub fn update_album_metadata_and_sync(
     Ok(())
 }
 
+/// Applies a track metadata update purely inside SQLite + cover cache without writing to the
+/// audio file on disk yet (used when the file is currently locked by active playback).
+pub fn apply_track_metadata_db_only(
+    conn: &mut Connection,
+    track_id: i64,
+    cover_cache_dir: &Path,
+    update: &TrackMetadataUpdate,
+) -> Result<String, CoreError> {
+    let raw_path: String = conn.query_row(
+        "SELECT path FROM tracks WHERE id = ?1",
+        [track_id],
+        |r| r.get(0),
+    )?;
+    let existing_cover_hash: Option<String> = conn
+        .query_row(
+            "SELECT al.cover_hash FROM tracks t JOIN albums al ON al.id = t.album_id WHERE t.id = ?1",
+            [track_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+
+    let new_cover_hash = if update.remove_cover {
+        None
+    } else if let Some(path_str) = update
+        .cover_image_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let bytes = fs::read(path_str)
+            .map_err(|e| CoreError::Storage(format!("failed to read cover image '{path_str}': {e}")))?;
+        ensure_cover_cached(&bytes, cover_cache_dir)
+    } else {
+        existing_cover_hash
+    };
+    let cover_changed = update.remove_cover || update.cover_image_path.is_some();
+
+    let tx = conn.transaction()?;
+    let track_artist_id = ensure_artist(&tx, &update.artist)?;
+    let raw_album_artist = update
+        .album_artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&update.artist);
+    let album_artist_name = extract_main_artist(raw_album_artist);
+    let album_artist_id = ensure_artist(&tx, &album_artist_name)?;
+    let album_id = ensure_or_update_album(
+        &tx,
+        &update.album,
+        album_artist_id,
+        update.year,
+        new_cover_hash.as_deref(),
+        cover_changed,
+        false,
+    )?;
+
+    let title_trimmed = if update.title.trim().is_empty() {
+        "Unknown Track"
+    } else {
+        update.title.trim()
+    };
+    let genre_clean = update
+        .genre
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    tx.execute(
+        "UPDATE tracks SET album_id = ?1, artist_id = ?2, title = ?3, genre = ?4, track_number = ?5, disc_number = ?6 WHERE id = ?7",
+        params![
+            album_id,
+            track_artist_id,
+            title_trimmed,
+            genre_clean,
+            update.track_number,
+            update.disc_number,
+            track_id,
+        ],
+    )?;
+    tx.execute("DELETE FROM tracks_fts WHERE rowid = ?1", [track_id])?;
+    tx.execute(
+        "INSERT INTO tracks_fts (rowid, title, artist_name, album_title, genre) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            track_id,
+            title_trimmed,
+            update.artist.trim(),
+            update.album.trim(),
+            genre_clean.as_deref().unwrap_or("")
+        ],
+    )?;
+    cleanup_orphaned_entities(&tx)?;
+    tx.commit()?;
+    Ok(raw_path)
+}
+
+/// Flushes a deferred track tag write to disk and refreshes `file_size` / `mtime` in SQLite.
+pub fn write_deferred_track_tags(
+    conn: &Connection,
+    track_id: i64,
+    path: &Path,
+    update: &TrackMetadataUpdate,
+) -> Result<(), CoreError> {
+    let pic = load_cover_picture(update.cover_image_path.as_deref())?;
+    write_tags_to_file(
+        path,
+        Some(&update.title),
+        Some(&update.artist),
+        Some(update.album_artist.as_deref()),
+        Some(&update.album),
+        Some(update.genre.as_deref()),
+        Some(update.year),
+        Some(update.track_number),
+        Some(update.disc_number),
+        pic.as_ref(),
+        update.remove_cover,
+    )?;
+    if let Ok(meta) = fs::metadata(path) {
+        let file_size = meta.len() as i64;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let _ = conn.execute(
+            "UPDATE tracks SET file_size = ?1, mtime = ?2 WHERE id = ?3",
+            params![file_size, mtime, track_id],
+        );
+    }
+    Ok(())
+}
+
+/// Applies an album metadata update in SQLite + writes any unlocked tracks immediately, returning
+/// `(track_id, path)` pairs for any tracks skipped (`locked_track_id`) so they can be flushed later.
+pub fn apply_album_metadata_with_deferral(
+    conn: &mut Connection,
+    album_id: i64,
+    cover_cache_dir: &Path,
+    update: &AlbumMetadataUpdate,
+    locked_track_id: Option<i64>,
+) -> Result<Vec<(i64, String)>, CoreError> {
+    let mut stmt = conn.prepare("SELECT id, path FROM tracks WHERE album_id = ?1 AND is_missing = 0")?;
+    let tracks: Vec<(i64, String)> = stmt
+        .query_map([album_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let pic = load_cover_picture(update.cover_image_path.as_deref())?;
+    let cover_changed = update.remove_cover || pic.is_some();
+
+    let mut deferred = Vec::new();
+    for (tid, raw_path) in &tracks {
+        if locked_track_id == Some(*tid) {
+            deferred.push((*tid, raw_path.clone()));
+            continue;
+        }
+        write_tags_to_file(
+            Path::new(raw_path),
+            None,
+            None,
+            Some(Some(&update.album_artist)),
+            Some(&update.album),
+            Some(update.genre.as_deref()),
+            Some(update.year),
+            None,
+            None,
+            pic.as_ref(),
+            update.remove_cover,
+        )?;
+    }
+
+    let existing_cover: Option<String> = conn
+        .query_row("SELECT cover_hash FROM albums WHERE id = ?1", [album_id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    let new_cover_hash = if update.remove_cover {
+        None
+    } else if let Some(path_str) = update
+        .cover_image_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let bytes = fs::read(path_str)
+            .map_err(|e| CoreError::Storage(format!("failed to read cover image '{path_str}': {e}")))?;
+        ensure_cover_cached(&bytes, cover_cache_dir)
+    } else {
+        existing_cover
+    };
+
+    let tx = conn.transaction()?;
+    let album_artist_name = extract_main_artist(&update.album_artist);
+    let album_artist_id = ensure_artist(&tx, &album_artist_name)?;
+    let target_album_id = ensure_or_update_album(
+        &tx,
+        &update.album,
+        album_artist_id,
+        update.year,
+        new_cover_hash.as_deref(),
+        cover_changed,
+        false,
+    )?;
+    let genre_clean = update
+        .genre
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    for (tid, raw_path) in &tracks {
+        if locked_track_id == Some(*tid) {
+            tx.execute(
+                "UPDATE tracks SET album_id = ?1, genre = ?2 WHERE id = ?3",
+                params![target_album_id, genre_clean, tid],
+            )?;
+        } else {
+            sync_track_row_from_disk(&tx, *tid, Path::new(raw_path), cover_cache_dir, cover_changed)?;
+        }
+    }
+    cleanup_orphaned_entities(&tx)?;
+    tx.commit()?;
+    Ok(deferred)
+}
+
+pub fn write_deferred_album_track_tags(
+    conn: &Connection,
+    track_id: i64,
+    path: &Path,
+    update: &AlbumMetadataUpdate,
+) -> Result<(), CoreError> {
+    let pic = load_cover_picture(update.cover_image_path.as_deref())?;
+    write_tags_to_file(
+        path,
+        None,
+        None,
+        Some(Some(&update.album_artist)),
+        Some(&update.album),
+        Some(update.genre.as_deref()),
+        Some(update.year),
+        None,
+        None,
+        pic.as_ref(),
+        update.remove_cover,
+    )?;
+    if let Ok(meta) = fs::metadata(path) {
+        let file_size = meta.len() as i64;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let _ = conn.execute(
+            "UPDATE tracks SET file_size = ?1, mtime = ?2 WHERE id = ?3",
+            params![file_size, mtime, track_id],
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

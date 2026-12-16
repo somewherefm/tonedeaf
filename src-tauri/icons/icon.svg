@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect x="2" y="2" width="508" height="508" rx="112" fill="#FAF8F5" stroke="#18181B" stroke-opacity="0.12" stroke-width="3" />
+
+  <!-- Headphone headband (double-lined organic ink arch) -->
+  <path
+    d="M111 258 C111 162, 174 113, 256 113 C338 113, 401 162, 401 258"
+    stroke="#18181B"
+    stroke-width="11"
+    stroke-linecap="round"
+  />
+  <path
+    d="M123 255 C124 171, 181 126, 256 126 C331 126, 388 171, 389 255"
+    stroke="#18181B"
+    stroke-width="7"
+    stroke-linecap="round"
+  />
+
+  <!-- Left headphone earcup -->
+  <path
+    d="M127 242 C100 245, 86 268, 88 298 C90 326, 108 345, 134 341 C146 339, 152 316, 150 288 C148 258, 141 240, 127 242 Z"
+    fill="#18181B"
+  />
+  <path
+    d="M107 262 C102 280, 102 304, 109 322 M121 254 C118 278, 118 308, 124 328"
+    stroke="#FAF8F5"
+    stroke-width="3.5"
+    stroke-linecap="round"
+    stroke-opacity="0.7"
+  />
+
+  <!-- Right headphone earcup -->
+  <path
+    d="M385 242 C412 245, 426 268, 424 298 C422 326, 404 345, 378 341 C366 339, 360 316, 362 288 C364 258, 371 240, 385 242 Z"
+    fill="#18181B"
+  />
+  <path
+    d="M405 262 C410 280, 410 304, 403 322 M391 254 C394 278, 394 308, 388 328"
+    stroke="#FAF8F5"
+    stroke-width="3.5"
+    stroke-linecap="round"
+    stroke-opacity="0.7"
+  />
+
+  <!-- Cat head & ears -->
+  <path
+    d="M148 248 C146 216, 151 187, 162 178 C172 170, 198 192, 222 214 C244 209, 270 209, 290 214 C314 190, 336 167, 346 172 C358 178, 366 212, 365 248"
+    stroke="#18181B"
+    stroke-width="11"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M142 332 C164 382, 206 402, 256 402 C306 402, 348 382, 370 332"
+    stroke="#18181B"
+    stroke-width="11"
+    stroke-linecap="round"
+  />
+
+  <!-- Inner ear doodle lines -->
+  <path
+    d="M170 242 L185 232 L174 224 L192 222 L177 204"
+    stroke="#18181B"
+    stroke-width="6.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M342 240 L328 230 L338 222 L320 220 L335 202"
+    stroke="#18181B"
+    stroke-width="6.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Closed U-shaped eyes -->
+  <path
+    d="M174 294 C178 322, 220 322, 224 294"
+    stroke="#18181B"
+    stroke-width="9"
+    stroke-linecap="round"
+  />
+  <path
+    d="M288 294 C292 322, 334 322, 338 294"
+    stroke="#18181B"
+    stroke-width="9"
+    stroke-linecap="round"
+  />
+
+  <!-- Nose -->
+  <path
+    d="M244 316 C244 311, 268 311, 268 316 C268 323, 259 328, 256 328 C253 328, 244 323, 244 316 Z"
+    fill="#18181B"
+  />
+
+  <!-- Gentle smile -->
+  <path
+    d="M228 343 C244 353, 272 352, 294 337"
+    stroke="#18181B"
+    stroke-width="8"
+    stroke-linecap="round"
+  />
+
+  <!-- Left whiskers -->
+  <path
+    d="M161 344 L112 358 M168 355 L127 380 M180 366 L151 402"
+    stroke="#18181B"
+    stroke-width="6.5"
+    stroke-linecap="round"
+  />
+
+  <!-- Right whiskers -->
+  <path
+    d="M353 338 L404 345 M348 351 L393 372 M338 363 L374 394"
+    stroke="#18181B"
+    stroke-width="6.5"
+    stroke-linecap="round"
+  />
+</svg>

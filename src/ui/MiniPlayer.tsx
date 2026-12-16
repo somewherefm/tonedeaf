@@ -1,8 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDurationMs } from "../core/format";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
+import type { LyricsResult } from "../core/types";
 import { CoverArt } from "./CoverArt";
 import { Slider } from "./CustomControls";
 
@@ -12,8 +13,10 @@ export function MiniPlayer() {
   const positionMs = usePlayerStore((s) => s.positionMs);
   const durationMs = usePlayerStore((s) => s.durationMs);
   const lastTickPerfMs = usePlayerStore((s) => s.lastTickPerfMs);
+  const playbackSpeed = usePlayerStore((s) => s.playbackSpeed);
   const volume = usePlayerStore((s) => s.volume);
   const miniAlwaysOnTop = usePlayerStore((s) => s.miniAlwaysOnTop);
+  const miniLyricsOpen = usePlayerStore((s) => s.miniLyricsOpen);
 
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const playNext = usePlayerStore((s) => s.playNext);
@@ -22,11 +25,15 @@ export function MiniPlayer() {
   const setVolume = usePlayerStore((s) => s.setVolume);
   const toggleMiniPlayer = usePlayerStore((s) => s.toggleMiniPlayer);
   const toggleMiniAlwaysOnTop = usePlayerStore((s) => s.toggleMiniAlwaysOnTop);
+  const toggleMiniLyrics = usePlayerStore((s) => s.toggleMiniLyrics);
 
   const toggleFavourite = useLibraryStore((s) => s.toggleFavourite);
+  const getLyrics = useLibraryStore((s) => s.getLyrics);
 
   const [displayPos, setDisplayPos] = useState(positionMs);
   const [scrubValue, setScrubValue] = useState<number | null>(null);
+  const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
+  const lineRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   useEffect(() => {
     if (!isPlaying) {
@@ -35,32 +42,80 @@ export function MiniPlayer() {
     }
     let rafId = 0;
     const step = () => {
-      const elapsed = performance.now() - lastTickPerfMs;
+      const elapsed = (performance.now() - lastTickPerfMs) * playbackSpeed;
       const estimated = Math.min(durationMs || positionMs, positionMs + Math.max(0, elapsed));
       setDisplayPos(estimated);
       rafId = requestAnimationFrame(step);
     };
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, positionMs, durationMs, lastTickPerfMs]);
+  }, [isPlaying, positionMs, durationMs, lastTickPerfMs, playbackSpeed]);
+
+  useEffect(() => {
+    if (!miniLyricsOpen || !currentTrack) return;
+    let active = true;
+    void getLyrics(currentTrack.id).then((res) => {
+      if (active) setLyrics(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [miniLyricsOpen, currentTrack?.id, getLyrics]);
 
   const effectivePos = scrubValue !== null ? scrubValue : displayPos;
+
+  const activeLineIndex = useMemo(() => {
+    if (!lyrics || !lyrics.synced) return -1;
+    const offset = lyrics.offset_ms ?? 0;
+    const adjusted = effectivePos + offset;
+    let idx = -1;
+    for (let i = 0; i < lyrics.lines.length; i++) {
+      const t = lyrics.lines[i].time_ms;
+      if (t !== null && t <= adjusted + 120) idx = i;
+      else if (t !== null && t > adjusted + 120) break;
+    }
+    return idx;
+  }, [lyrics, effectivePos]);
+
+  useEffect(() => {
+    if (!miniLyricsOpen || activeLineIndex < 0) return;
+    lineRefs.current.get(activeLineIndex)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [miniLyricsOpen, activeLineIndex]);
+
   const win = getCurrentWindow();
 
   return (
     <div
-      className="flex h-screen w-screen flex-col justify-between overflow-hidden select-none"
+      className="group/mini relative flex h-screen w-screen flex-col justify-between overflow-hidden select-none"
       style={{
         backgroundColor: "var(--bg-canvas)",
         color: "var(--text-primary)",
       }}
     >
+      {/* Subtle blurred cover backdrop */}
+      {currentTrack?.cover_hash && (
+        <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
+          <div className="absolute -inset-6 opacity-25 blur-2xl saturate-150">
+            <CoverArt
+              hash={currentTrack.cover_hash}
+              alt=""
+              size={300}
+              className="h-full w-full object-cover"
+            />
+          </div>
+          <div
+            className="absolute inset-0"
+            style={{ backgroundColor: "color-mix(in srgb, var(--bg-canvas) 76%, transparent)" }}
+          />
+        </div>
+      )}
+
       {/* Top draggable chrome */}
       <div
         data-tauri-drag-region
         className="flex h-8 shrink-0 items-center justify-between border-b px-2.5"
         style={{
-          backgroundColor: "var(--bg-sidebar)",
+          backgroundColor: "color-mix(in srgb, var(--bg-sidebar) 82%, transparent)",
           borderColor: "var(--border-subtle)",
         }}
       >
@@ -75,32 +130,46 @@ export function MiniPlayer() {
             className="text-[11px] font-semibold tracking-tight"
             style={{ color: "var(--text-secondary)" }}
           >
-            Tonedeaf Mini
+            tonedeaf mini
           </span>
         </div>
 
         <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={toggleMiniAlwaysOnTop}
-            title={miniAlwaysOnTop ? "Pinned on top (click to unpin)" : "Pin on top"}
-            className="rounded px-2 py-1 text-[11px] font-medium transition-colors hover:bg-[var(--bg-surface-hover)]"
-            style={{
-              color: miniAlwaysOnTop ? "var(--accent)" : "var(--text-secondary)",
-              backgroundColor: miniAlwaysOnTop ? "var(--accent-soft)" : undefined,
-            }}
-          >
-            Pin
-          </button>
-          <button
-            type="button"
-            onClick={toggleMiniPlayer}
-            title="Restore full window"
-            className="rounded px-2 py-1 text-[11px] font-medium transition-colors hover:bg-[var(--bg-surface-hover)]"
-            style={{ color: "var(--text-primary)" }}
-          >
-            Expand
-          </button>
+          <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/mini:opacity-100 focus-within:opacity-100">
+            <button
+              type="button"
+              onClick={toggleMiniLyrics}
+              title="Toggle Lyrics (Ctrl+L)"
+              className="rounded px-2 py-1 text-[11px] font-medium transition-colors hover:bg-[var(--bg-surface-hover)]"
+              style={{
+                color: miniLyricsOpen ? "var(--accent)" : "var(--text-secondary)",
+                backgroundColor: miniLyricsOpen ? "var(--accent-soft)" : undefined,
+              }}
+            >
+              Lyrics
+            </button>
+            <button
+              type="button"
+              onClick={toggleMiniAlwaysOnTop}
+              title={miniAlwaysOnTop ? "Pinned on top (click to unpin)" : "Pin on top"}
+              className="rounded px-2 py-1 text-[11px] font-medium transition-colors hover:bg-[var(--bg-surface-hover)]"
+              style={{
+                color: miniAlwaysOnTop ? "var(--accent)" : "var(--text-secondary)",
+                backgroundColor: miniAlwaysOnTop ? "var(--accent-soft)" : undefined,
+              }}
+            >
+              Pin
+            </button>
+            <button
+              type="button"
+              onClick={toggleMiniPlayer}
+              title="Restore full window"
+              className="rounded px-2 py-1 text-[11px] font-medium transition-colors hover:bg-[var(--bg-surface-hover)]"
+              style={{ color: "var(--text-primary)" }}
+            >
+              Expand
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => void win.close()}
@@ -114,7 +183,58 @@ export function MiniPlayer() {
       </div>
 
       {/* Main mini content */}
-      <div className="flex flex-1 flex-col justify-center gap-2.5 px-3.5 py-2.5">
+      <div className="flex min-h-0 flex-1 flex-col justify-center gap-2.5 px-3.5 py-2.5">
+        {miniLyricsOpen ? (
+          <div
+            className="min-h-0 flex-1 overflow-y-auto rounded-lg border px-2.5 py-2"
+            style={{
+              backgroundColor: "color-mix(in srgb, var(--bg-surface) 75%, transparent)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            {!currentTrack ? (
+              <p className="py-4 text-center text-xs" style={{ color: "var(--text-secondary)" }}>
+                Play a track to see lyrics.
+              </p>
+            ) : !lyrics || lyrics.lines.length === 0 ? (
+              <p className="py-4 text-center text-xs" style={{ color: "var(--text-secondary)" }}>
+                No local lyrics found for this track.
+              </p>
+            ) : (
+              <div className="space-y-1">
+                {lyrics.lines.map((line, idx) => {
+                  const isActive = idx === activeLineIndex;
+                  const canSeek = lyrics.synced && line.time_ms !== null;
+                  const offset = lyrics.offset_ms ?? 0;
+                  return (
+                    <button
+                      key={`${idx}-${line.time_ms ?? "plain"}`}
+                      ref={(el) => {
+                        if (el) lineRefs.current.set(idx, el);
+                        else lineRefs.current.delete(idx);
+                      }}
+                      type="button"
+                      disabled={!canSeek}
+                      onClick={() => {
+                        if (line.time_ms !== null) {
+                          void seekMs(Math.max(0, line.time_ms - offset));
+                        }
+                      }}
+                      className="block w-full truncate rounded px-1.5 py-0.5 text-left text-xs transition-opacity"
+                      style={{
+                        color: isActive ? "var(--text-primary)" : "var(--text-secondary)",
+                        fontWeight: isActive ? 700 : 400,
+                        opacity: lyrics.synced ? (isActive ? 1 : 0.45) : 0.9,
+                      }}
+                    >
+                      {line.text || "♪"}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="flex items-center gap-3">
           <CoverArt
             hash={currentTrack?.cover_hash ?? null}
@@ -157,6 +277,7 @@ export function MiniPlayer() {
             </button>
           )}
         </div>
+        )}
 
         {/* Scrubber */}
         <div className="flex items-center gap-2">

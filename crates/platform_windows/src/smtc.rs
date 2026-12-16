@@ -23,6 +23,7 @@ use windows::Win32::System::WinRT::{
 pub enum MediaControlAction {
     Play,
     Pause,
+    TogglePlayPause,
     Next,
     Previous,
     Stop,

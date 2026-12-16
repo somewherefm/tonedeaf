@@ -8,6 +8,7 @@ import { HomeView } from "./HomeView";
 import { PlaylistsView } from "./PlaylistsView";
 import { SearchView } from "./SearchView";
 import { SettingsView } from "./SettingsView";
+import { StatsView } from "./StatsView";
 import { TrackTable } from "./TrackTable";
 
 export function MainContent() {
@@ -24,6 +25,8 @@ export function MainContent() {
   switch (activeSection) {
     case "home":
       return <HomeView />;
+    case "stats":
+      return <StatsView />;
     case "albums":
       return selectedAlbum ? <AlbumDetail /> : <AlbumGrid />;
     case "artists":
@@ -31,7 +34,7 @@ export function MainContent() {
     case "tracks":
       return (
         <TrackTable
-          title="Tracks"
+          title="Songs"
           tracks={tracks}
           emptyMessage="No tracks indexed yet. Add a music folder in Settings."
         />
@@ -39,9 +42,9 @@ export function MainContent() {
     case "favourites":
       return (
         <TrackTable
-          title="Favourites"
+          title="Favourite Songs"
           tracks={favourites}
-          emptyMessage="Click the heart icon on any track to add it to Favourites."
+          emptyMessage="Click the heart icon on any track to add it to Favourite Songs."
         />
       );
     case "history":

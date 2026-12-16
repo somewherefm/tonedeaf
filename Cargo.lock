@@ -4303,6 +4303,7 @@ dependencies = [
  "heck",
  "http",
  "http-range",
+ "image",
  "jni 0.21.1",
  "libc",
  "log",
@@ -4765,7 +4766,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tonedeaf"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "notify",
  "raw-window-handle",
@@ -4785,7 +4786,7 @@ dependencies = [
 
 [[package]]
 name = "tonedeaf-audio-rust"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cpal",
  "opus-decoder",
@@ -4797,7 +4798,7 @@ dependencies = [
 
 [[package]]
 name = "tonedeaf-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "image",
  "lofty",
@@ -4810,7 +4811,7 @@ dependencies = [
 
 [[package]]
 name = "tonedeaf-platform-windows"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "image",
  "tonedeaf-core",

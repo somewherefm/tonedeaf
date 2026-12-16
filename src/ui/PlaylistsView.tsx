@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Download,
   GripVertical,
   Heart,
   Pencil,
@@ -7,6 +8,7 @@ import {
   Plus,
   Shuffle,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { useRef, useState } from "react";
@@ -28,6 +30,8 @@ export function PlaylistsView() {
   const removePlaylistTrack = useLibraryStore((s) => s.removePlaylistTrack);
   const movePlaylistTrack = useLibraryStore((s) => s.movePlaylistTrack);
   const toggleFavourite = useLibraryStore((s) => s.toggleFavourite);
+  const exportPlaylistM3u8 = useLibraryStore((s) => s.exportPlaylistM3u8);
+  const importPlaylistM3u8 = useLibraryStore((s) => s.importPlaylistM3u8);
 
   const playTracks = usePlayerStore((s) => s.playTracks);
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
@@ -35,6 +39,7 @@ export function PlaylistsView() {
   const openTrackMenu = useContextMenuStore((s) => s.openTrackMenu);
 
   const [newName, setNewName] = useState("");
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
@@ -158,7 +163,32 @@ export function PlaylistsView() {
                 <Shuffle className="h-4 w-4" />
                 Shuffle
               </button>
+              <button
+                type="button"
+                disabled={tracks.length === 0}
+                onClick={async () => {
+                  const count = await exportPlaylistM3u8(playlist.id, playlist.name);
+                  if (count !== null) {
+                    setStatusBanner(`Exported ${count} tracks to .m3u8`);
+                    setTimeout(() => setStatusBanner(null), 3000);
+                  }
+                }}
+                className="inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium disabled:opacity-40"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+                title="Export playlist to M3U8"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export .m3u8
+              </button>
             </div>
+            {statusBanner && (
+              <p className="pt-1 text-xs font-medium" style={{ color: "var(--accent)" }}>
+                {statusBanner}
+              </p>
+            )}
           </div>
         </div>
 
@@ -313,36 +343,74 @@ export function PlaylistsView() {
           </span>
         </div>
 
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (!newName.trim()) return;
-            await createPlaylist(newName.trim());
-            setNewName("");
-          }}
-          className="flex items-center gap-2"
-        >
-          <input
-            type="text"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder="New playlist name..."
-            className="rounded-lg border px-3 py-1.5 text-xs outline-none"
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={async () => {
+              const summary = await importPlaylistM3u8();
+              if (summary) {
+                setStatusBanner(
+                  `Imported "${summary.playlist.name}" (${summary.imported_count} tracks${
+                    summary.skipped_count > 0 ? `, ${summary.skipped_count} missing` : ""
+                  })`
+                );
+                setTimeout(() => setStatusBanner(null), 4000);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium"
             style={{
               backgroundColor: "var(--bg-surface)",
               borderColor: "var(--border-subtle)",
             }}
-          />
-          <button
-            type="submit"
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
-            style={{ backgroundColor: "var(--accent)" }}
           >
-            <Plus className="h-3.5 w-3.5" />
-            Create
+            <Upload className="h-3.5 w-3.5" />
+            Import .m3u8
           </button>
-        </form>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!newName.trim()) return;
+              await createPlaylist(newName.trim());
+              setNewName("");
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="New playlist name..."
+              className="rounded-lg border px-3 py-1.5 text-xs outline-none"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+              }}
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
+              style={{ backgroundColor: "var(--accent)" }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Create
+            </button>
+          </form>
+        </div>
       </div>
+
+      {statusBanner && (
+        <div
+          className="border-b px-8 py-2 text-xs font-medium"
+          style={{
+            backgroundColor: "var(--accent-soft)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--accent)",
+          }}
+        >
+          {statusBanner}
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto p-8">
         {playlists.length === 0 ? (

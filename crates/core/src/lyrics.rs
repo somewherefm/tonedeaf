@@ -17,6 +17,8 @@ pub struct LyricsResult {
     pub synced: bool,
     pub lines: Vec<LyricLine>,
     pub source: String,
+    #[serde(default)]
+    pub offset_ms: i64,
 }
 
 fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
@@ -89,12 +91,14 @@ pub fn parse_lrc(raw: &str, source: &str) -> LyricsResult {
             synced: true,
             lines: timed_lines,
             source: source.to_string(),
+            offset_ms: 0,
         }
     } else {
         LyricsResult {
             synced: false,
             lines: plain_lines,
             source: source.to_string(),
+            offset_ms: 0,
         }
     }
 }

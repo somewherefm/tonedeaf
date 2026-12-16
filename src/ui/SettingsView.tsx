@@ -1,9 +1,36 @@
-import { FolderPlus, RefreshCw, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  FolderOpen,
+  FolderPlus,
+  Info,
+  Palette,
+  RefreshCw,
+  SlidersHorizontal,
+  Trash2,
+  Volume2,
+  X,
+} from "lucide-react";
+import { useState } from "react";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
 import { useThemeStore } from "../core/themeStore";
 import type { GridDensity, ReplayGainMode, ThemeMode, ThemePalette } from "../core/types";
-import { CustomSelect } from "./CustomControls";
+import { CustomSelect, Slider } from "./CustomControls";
+import { EqualizerPanel } from "./EqualizerPanel";
+
+type SettingsCategory = "library" | "audio" | "equalizer" | "appearance" | "about";
+
+const CATEGORIES: {
+  id: SettingsCategory;
+  label: string;
+  icon: typeof FolderOpen;
+}[] = [
+  { id: "library", label: "Library", icon: FolderOpen },
+  { id: "audio", label: "Audio & Playback", icon: Volume2 },
+  { id: "equalizer", label: "Equalizer", icon: SlidersHorizontal },
+  { id: "appearance", label: "Appearance", icon: Palette },
+  { id: "about", label: "About & Shortcuts", icon: Info },
+];
 
 const PALETTES: { id: ThemePalette; label: string }[] = [
   { id: "clean", label: "Default Clean" },
@@ -13,7 +40,56 @@ const PALETTES: { id: ThemePalette; label: string }[] = [
   { id: "tokyo-night", label: "Tokyo Night" },
 ];
 
+const SHORTCUTS: { keys: string; action: string }[] = [
+  { keys: "Space", action: "Play / Pause" },
+  { keys: "Alt + ← / Alt + →", action: "Navigate Back / Forward" },
+  { keys: "Ctrl + K / Ctrl + F", action: "Focus Search" },
+  { keys: "Ctrl + L", action: "Toggle Fullscreen Now Playing / Mini Lyrics" },
+  { keys: "Ctrl + M", action: "Toggle Mini-Player" },
+  { keys: "← / →", action: "Seek -5s / +5s" },
+  { keys: "Ctrl + ← / Ctrl + →", action: "Previous / Next Track" },
+  { keys: "↑ / ↓", action: "Volume Up / Down" },
+  { keys: "M", action: "Mute / Unmute" },
+  { keys: "S", action: "Toggle Shuffle" },
+  { keys: "R", action: "Cycle Repeat Mode" },
+  { keys: "Esc", action: "Exit Fullscreen Now Playing" },
+];
+
+function ToggleSwitch({
+  checked,
+  onChange,
+  ariaLabel,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      onClick={() => onChange(!checked)}
+      className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none"
+      style={{
+        backgroundColor: checked ? "var(--accent)" : "var(--bg-sidebar)",
+        border: "1px solid var(--border-subtle)",
+      }}
+    >
+      <span
+        className="inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform"
+        style={{
+          transform: checked ? "translateX(17px)" : "translateX(2px)",
+        }}
+      />
+    </button>
+  );
+}
+
 export function SettingsView() {
+  const [activeCategory, setActiveCategory] = useState<SettingsCategory>("library");
+
   const {
     mode,
     palette,
@@ -32,11 +108,18 @@ export function SettingsView() {
     autoRescanOnLaunch,
     autoWatchFolders,
     musicbrainzEnabled,
+    unparsableFiles,
+    analyzingLoudness,
+    loudnessProgress,
     setAutoRescan,
     setDesktopSettings,
     addFolderDialog,
     removeFolder,
     startScan,
+    dismissUnparsableFile,
+    retryUnparsableFiles,
+    revealInExplorer,
+    startLoudnessAnalysis,
   } = useLibraryStore();
   const {
     devices,
@@ -45,283 +128,648 @@ export function SettingsView() {
     loadDevices,
     replayGainMode,
     setReplayGainMode,
+    playbackSpeed,
+    crossfadeMs,
+    exponentialVolume,
+    autoMixEnabled,
+    setAudioPrefs,
   } = usePlayerStore();
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-2xl space-y-6 p-8">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight">Settings</h2>
-          <p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>
-            Music folders, scanning behavior, and appearance.
-          </p>
-        </div>
-
-        {/* Music Folders */}
-        <section
-          className="space-y-4 rounded-xl border p-5"
-          style={{
-            backgroundColor: "var(--bg-surface)",
-            borderColor: "var(--border-subtle)",
-          }}
-        >
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold">Music Library Folders</h3>
-            <div className="flex items-center gap-2">
+    <div className="flex h-full min-h-0">
+      {/* Left Category Rail */}
+      <aside
+        className="flex w-52 shrink-0 flex-col border-r p-4 select-none"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
+        <h2 className="mb-4 px-2 text-xl font-bold tracking-tight">Settings</h2>
+        <nav className="space-y-0.5">
+          {CATEGORIES.map(({ id, label, icon: Icon }) => {
+            const active = activeCategory === id;
+            return (
               <button
+                key={id}
                 type="button"
-                disabled={scanning || folders.length === 0}
-                onClick={() => void startScan()}
-                className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                onClick={() => setActiveCategory(id)}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                  active ? "font-semibold" : "font-medium hover:bg-[var(--bg-surface-hover)]/60"
+                }`}
                 style={{
-                  backgroundColor: "var(--bg-canvas)",
+                  backgroundColor: active ? "var(--accent-soft)" : "transparent",
+                  color: active ? "var(--accent)" : "var(--text-primary)",
+                }}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </aside>
+
+      {/* Right Detail Pane */}
+      <div className="min-w-0 flex-1 overflow-y-auto px-8 py-7">
+        <div className="mx-auto max-w-2xl space-y-6">
+          {activeCategory === "library" && (
+            <>
+              <div>
+                <h3 className="text-xl font-bold tracking-tight">Library</h3>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                  Manage local music folders, automatic scanning, and online metadata lookup.
+                </p>
+              </div>
+
+              <section
+                className="space-y-4 rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
                   borderColor: "var(--border-subtle)",
                 }}
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-                {scanning ? "Scanning..." : "Rescan Now"}
-              </button>
-              <button
-                type="button"
-                onClick={() => void addFolderDialog()}
-                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
-                style={{ backgroundColor: "var(--accent)" }}
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-                Add Folder
-              </button>
-            </div>
-          </div>
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-semibold">Music Folders</h4>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={scanning || folders.length === 0}
+                      onClick={() => void startScan()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
+                      {scanning ? "Scanning..." : "Rescan Now"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void addFolderDialog()}
+                      className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" />
+                      Add Folder
+                    </button>
+                  </div>
+                </div>
 
-          {folders.length === 0 ? (
-            <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-              No folders configured yet. Add a folder to index your local music.
-            </p>
-          ) : (
-            <ul className="divide-y" style={{ borderColor: "var(--border-subtle)" }}>
-              {folders.map((folder) => (
-                <li key={folder.id} className="flex items-center justify-between py-2.5 text-xs">
-                  <span className="truncate font-mono opacity-90">{folder.path}</span>
+                {folders.length === 0 ? (
+                  <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                    No folders configured yet. Add a folder to index your local music.
+                  </p>
+                ) : (
+                  <ul className="divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+                    {folders.map((folder) => (
+                      <li key={folder.id} className="flex items-center justify-between py-2.5 text-xs">
+                        <span className="truncate font-mono opacity-90">{folder.path}</span>
+                        <button
+                          type="button"
+                          onClick={() => void removeFolder(folder.id)}
+                          className="ml-3 rounded p-1 opacity-60 hover:opacity-100"
+                          title="Remove Folder"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {scanning && scanProgress && (
+                  <div className="space-y-1 pt-1">
+                    <div
+                      className="flex justify-between text-[11px] tabular-nums"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      <span className="truncate">{scanProgress.current_file}</span>
+                      <span className="ml-2 shrink-0">
+                        {scanProgress.scanned} / {scanProgress.total}
+                      </span>
+                    </div>
+                    <div
+                      className="h-1.5 overflow-hidden rounded-full"
+                      style={{ backgroundColor: "var(--bg-sidebar)" }}
+                    >
+                      <div
+                        className="h-full transition-all"
+                        style={{
+                          width: `${
+                            scanProgress.total > 0
+                              ? (scanProgress.scanned / scanProgress.total) * 100
+                              : 0
+                          }%`,
+                          backgroundColor: "var(--accent)",
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {!scanning && lastScanSummary && (
+                  <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    Last scan: {lastScanSummary.added} added, {lastScanSummary.updated} updated,{" "}
+                    {lastScanSummary.relinked} relinked, {lastScanSummary.unchanged} unchanged
+                    {lastScanSummary.marked_missing > 0
+                      ? `, ${lastScanSummary.marked_missing} missing`
+                      : ""}
+                    .
+                  </p>
+                )}
+
+                <div
+                  className="flex items-center justify-between border-t pt-3 text-sm"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <span>Automatically rescan on app launch</span>
+                  <ToggleSwitch
+                    checked={autoRescanOnLaunch}
+                    onChange={(v) => void setAutoRescan(v)}
+                    ariaLabel="Automatically rescan on app launch"
+                  />
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-4 border-t pt-3 text-sm"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div>
+                    <span>Watch music folders automatically</span>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Detect added or changed audio files in the background without manual rescanning.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={autoWatchFolders}
+                    onChange={(v) => void setDesktopSettings({ autoWatchFolders: v })}
+                    ariaLabel="Watch music folders automatically"
+                  />
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-4 border-t pt-3 text-sm"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div>
+                    <span>Enable MusicBrainz metadata lookup</span>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Show online MusicBrainz & Cover Art Archive search inside the Metadata Editor.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={musicbrainzEnabled}
+                    onChange={(v) => void setDesktopSettings({ musicbrainzEnabled: v })}
+                    ariaLabel="Enable MusicBrainz metadata lookup"
+                  />
+                </div>
+
+                {unparsableFiles.length > 0 && (
+                  <div
+                    className="space-y-2 border-t pt-3"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold">
+                        <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+                        <span>Unparsable Files ({unparsableFiles.length})</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void retryUnparsableFiles()}
+                        className="rounded-md border px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-surface-hover)]"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        Retry Scan
+                      </button>
+                    </div>
+                    <ul className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                      {unparsableFiles.map((f) => (
+                        <li
+                          key={f.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                          style={{
+                            backgroundColor: "var(--bg-canvas)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-mono">{f.path}</p>
+                            <p className="truncate text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                              {f.reason}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void revealInExplorer(f.path)}
+                              className="rounded p-1 opacity-65 hover:opacity-100"
+                              title="Reveal in Explorer"
+                            >
+                              <FolderOpen className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void dismissUnparsableFile(f.id)}
+                              className="rounded p-1 opacity-65 hover:opacity-100"
+                              title="Dismiss"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
+          {activeCategory === "audio" && (
+            <>
+              <div>
+                <h3 className="text-xl font-bold tracking-tight">Audio & Playback</h3>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                  Configure output device, loudness normalization, crossfade, and playback feel.
+                </p>
+              </div>
+
+              <section
+                className="space-y-4 rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-semibold">Output & Loudness</h4>
                   <button
                     type="button"
-                    onClick={() => void removeFolder(folder.id)}
-                    className="ml-3 rounded p-1 opacity-60 hover:opacity-100"
-                    title="Remove Folder"
+                    onClick={() => void loadDevices()}
+                    className="rounded-lg border px-2.5 py-1 text-xs"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-secondary)",
+                    }}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    Refresh Devices
                   </button>
-                </li>
-              ))}
-            </ul>
-          )}
+                </div>
 
-          {scanning && scanProgress && (
-            <div className="space-y-1 pt-1">
-              <div className="flex justify-between text-[11px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
-                <span className="truncate">{scanProgress.current_file}</span>
-                <span className="ml-2 shrink-0">
-                  {scanProgress.scanned} / {scanProgress.total}
-                </span>
-              </div>
-              <div className="h-1.5 overflow-hidden rounded-full" style={{ backgroundColor: "var(--bg-sidebar)" }}>
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-sm">Output Device</span>
+                  <CustomSelect<string>
+                    value={selectedDeviceId ?? ""}
+                    align="right"
+                    ariaLabel="Output device"
+                    className="w-64"
+                    options={[
+                      { value: "", label: "Windows Default Device" },
+                      ...devices.map((dev) => ({
+                        value: dev.id,
+                        label: `${dev.name}${dev.is_default ? " (Default)" : ""}`,
+                      })),
+                    ]}
+                    onChange={(val) => void selectDevice(val || null)}
+                  />
+                </div>
+
                 <div
-                  className="h-full transition-all"
-                  style={{
-                    width: `${scanProgress.total > 0 ? (scanProgress.scanned / scanProgress.total) * 100 : 0}%`,
-                    backgroundColor: "var(--accent)",
-                  }}
-                />
+                  className="flex items-center justify-between gap-4 border-t pt-3"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div>
+                    <span className="text-sm">ReplayGain Normalization</span>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Levels perceived loudness across tracks using peak-safe limiting.
+                    </p>
+                  </div>
+                  <CustomSelect<ReplayGainMode>
+                    value={replayGainMode}
+                    align="right"
+                    ariaLabel="ReplayGain mode"
+                    className="w-40"
+                    options={[
+                      { value: "off", label: "Off" },
+                      { value: "track", label: "Track Gain" },
+                      { value: "album", label: "Album Gain" },
+                    ]}
+                    onChange={(val) => void setReplayGainMode(val)}
+                  />
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-4 border-t pt-3"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div>
+                    <span className="text-sm">Analyze Untagged Loudness (EBU R128)</span>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      {analyzingLoudness && loudnessProgress
+                        ? `Analyzing ${loudnessProgress.analyzed}/${loudnessProgress.total}: ${loudnessProgress.current_title}`
+                        : "Compute ReplayGain values for tracks without embedded loudness tags."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={analyzingLoudness}
+                    onClick={() => void startLoudnessAnalysis()}
+                    className="shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    {analyzingLoudness ? "Analyzing..." : "Analyze Library"}
+                  </button>
+                </div>
+              </section>
+
+              <section
+                className="space-y-4 rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <h4 className="text-sm font-semibold">Playback Behavior</h4>
+
+                <div className="flex items-center justify-between gap-4 text-sm">
+                  <div>
+                    <span>Exponential Volume Curve</span>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Applies perceptual cubic scaling (x³) for smoother low-volume control.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={exponentialVolume}
+                    onChange={(v) => void setAudioPrefs({ exponential_volume: v })}
+                    ariaLabel="Exponential Volume Curve"
+                  />
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-4 border-t pt-3"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div>
+                    <span className="text-sm">Crossfade</span>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      {crossfadeMs === 0
+                        ? "Off (sample-accurate gapless)"
+                        : `${(crossfadeMs / 1000).toFixed(1)}s equal-power blend`}
+                    </p>
+                  </div>
+                  <div className="w-44">
+                    <Slider
+                      min={0}
+                      max={12000}
+                      step={500}
+                      value={crossfadeMs}
+                      ariaLabel="Crossfade duration"
+                      onChange={(v) => void setAudioPrefs({ crossfade_ms: Math.round(v) })}
+                    />
+                  </div>
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-4 border-t pt-3"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div>
+                    <span className="text-sm">Playback Speed</span>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Pitch-preserving WSOLA speed ({playbackSpeed.toFixed(2)}x).
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-36">
+                      <Slider
+                        min={0.5}
+                        max={2.0}
+                        step={0.05}
+                        value={playbackSpeed}
+                        ariaLabel="Playback speed"
+                        onChange={(v) => void setAudioPrefs({ playback_speed: Number(v.toFixed(2)) })}
+                      />
+                    </div>
+                    {Math.abs(playbackSpeed - 1.0) > 0.01 && (
+                      <button
+                        type="button"
+                        onClick={() => void setAudioPrefs({ playback_speed: 1.0 })}
+                        className="rounded border px-2 py-1 text-[11px]"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        1.0x
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-4 border-t pt-3 text-sm"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div>
+                    <span>Smart Auto-Mix</span>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Automatically append shuffled library tracks when the queue reaches the end.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={autoMixEnabled}
+                    onChange={(v) => void setAudioPrefs({ auto_mix_enabled: v })}
+                    ariaLabel="Smart Auto-Mix"
+                  />
+                </div>
+              </section>
+            </>
+          )}
+
+          {activeCategory === "equalizer" && (
+            <>
+              <div>
+                <h3 className="text-xl font-bold tracking-tight">Equalizer</h3>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                  10-band parametric equalizer with per-device profiles and custom presets.
+                </p>
               </div>
-            </div>
+
+              <section
+                className="rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <EqualizerPanel />
+              </section>
+            </>
           )}
 
-          {!scanning && lastScanSummary && (
-            <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-              Last scan: {lastScanSummary.added} added, {lastScanSummary.updated} updated,{" "}
-              {lastScanSummary.relinked} relinked, {lastScanSummary.unchanged} unchanged
-              {lastScanSummary.marked_missing > 0
-                ? `, ${lastScanSummary.marked_missing} missing`
-                : ""}
-              .
-            </p>
+          {activeCategory === "appearance" && (
+            <>
+              <div>
+                <h3 className="text-xl font-bold tracking-tight">Appearance</h3>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                  Customize theme mode, colour palette, grid density, and Now Playing ambience.
+                </p>
+              </div>
+
+              <section
+                className="space-y-4 rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-sm">Theme Mode</span>
+                  <CustomSelect<ThemeMode>
+                    value={mode}
+                    align="right"
+                    ariaLabel="Theme mode"
+                    className="w-48"
+                    options={[
+                      { value: "system", label: "Follow Windows System" },
+                      { value: "light", label: "Light" },
+                      { value: "dark", label: "Dark" },
+                    ]}
+                    onChange={(val) => setMode(val)}
+                  />
+                </div>
+
+                <div
+                  className="flex items-center justify-between border-t pt-3"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <span className="text-sm">Colour Palette</span>
+                  <CustomSelect<ThemePalette>
+                    value={palette}
+                    align="right"
+                    ariaLabel="Colour palette"
+                    className="w-48"
+                    options={PALETTES.map((p) => ({ value: p.id, label: p.label }))}
+                    onChange={(val) => setPalette(val)}
+                  />
+                </div>
+
+                <div
+                  className="flex items-center justify-between border-t pt-3"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <span className="text-sm">Album Grid Density</span>
+                  <CustomSelect<GridDensity>
+                    value={density}
+                    align="right"
+                    ariaLabel="Album grid density"
+                    className="w-48"
+                    options={[
+                      { value: "comfortable", label: "Comfortable" },
+                      { value: "compact", label: "Compact" },
+                    ]}
+                    onChange={(val) => setDensity(val)}
+                  />
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-4 border-t pt-3 text-sm"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div>
+                    <span>Artwork Accent in Now Playing</span>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Subtly tints the expanded Now Playing view from the current album cover.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={artworkAccent}
+                    onChange={(v) => setArtworkAccent(v)}
+                    ariaLabel="Artwork Accent in Now Playing"
+                  />
+                </div>
+              </section>
+            </>
           )}
 
-          <label className="flex items-center justify-between border-t pt-3 text-sm" style={{ borderColor: "var(--border-subtle)" }}>
-            <span>Automatically rescan on app launch</span>
-            <input
-              type="checkbox"
-              checked={autoRescanOnLaunch}
-              onChange={(e) => void setAutoRescan(e.target.checked)}
-              className="h-4 w-4 accent-[var(--accent)]"
-            />
-          </label>
+          {activeCategory === "about" && (
+            <>
+              <div>
+                <h3 className="text-xl font-bold tracking-tight">About & Shortcuts</h3>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                  Application information, supported audio formats, and keyboard shortcuts.
+                </p>
+              </div>
 
-          <label className="flex items-center justify-between border-t pt-3 text-sm" style={{ borderColor: "var(--border-subtle)" }}>
-            <div>
-              <span>Watch music folders automatically</span>
-              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                Detect added or changed audio files in the background without manual rescanning.
-              </p>
-            </div>
-            <input
-              type="checkbox"
-              checked={autoWatchFolders}
-              onChange={(e) => void setDesktopSettings({ autoWatchFolders: e.target.checked })}
-              className="h-4 w-4 accent-[var(--accent)]"
-            />
-          </label>
+              <section
+                className="space-y-3 rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h4 className="text-sm font-semibold">tonedeaf</h4>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Local-first lossless music player
+                    </p>
+                  </div>
+                  <span
+                    className="rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    v1.0.0
+                  </span>
+                </div>
 
-          <label className="flex items-center justify-between border-t pt-3 text-sm" style={{ borderColor: "var(--border-subtle)" }}>
-            <div>
-              <span>Enable MusicBrainz metadata lookup</span>
-              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                Show online MusicBrainz & Cover Art Archive search inside the Metadata Editor.
-              </p>
-            </div>
-            <input
-              type="checkbox"
-              checked={musicbrainzEnabled}
-              onChange={(e) => void setDesktopSettings({ musicbrainzEnabled: e.target.checked })}
-              className="h-4 w-4 accent-[var(--accent)]"
-            />
-          </label>
-        </section>
+                <div
+                  className="border-t pt-3 text-xs"
+                  style={{
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-secondary)",
+                  }}
+                >
+                  <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+                    Supported Formats:{" "}
+                  </span>
+                  FLAC, MP3, M4A / AAC-LC, ALAC, WAV, Opus
+                </div>
+              </section>
 
-        {/* Audio Output */}
-        <section
-          className="space-y-4 rounded-xl border p-5"
-          style={{
-            backgroundColor: "var(--bg-surface)",
-            borderColor: "var(--border-subtle)",
-          }}
-        >
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold">Audio Output</h3>
-            <button
-              type="button"
-              onClick={() => void loadDevices()}
-              className="rounded-lg border px-2.5 py-1 text-xs"
-              style={{
-                backgroundColor: "var(--bg-canvas)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-secondary)",
-              }}
-            >
-              Refresh Devices
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-sm">Output Device</span>
-            <CustomSelect<string>
-              value={selectedDeviceId ?? ""}
-              align="right"
-              ariaLabel="Output device"
-              className="w-64"
-              options={[
-                { value: "", label: "Windows Default Device" },
-                ...devices.map((dev) => ({
-                  value: dev.id,
-                  label: `${dev.name}${dev.is_default ? " (Default)" : ""}`,
-                })),
-              ]}
-              onChange={(val) => void selectDevice(val || null)}
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4 border-t pt-3" style={{ borderColor: "var(--border-subtle)" }}>
-            <div>
-              <span className="text-sm">ReplayGain Normalization</span>
-              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                Levels perceived loudness across tracks using peak-safe limiting.
-              </p>
-            </div>
-            <CustomSelect<ReplayGainMode>
-              value={replayGainMode}
-              align="right"
-              ariaLabel="ReplayGain mode"
-              className="w-40"
-              options={[
-                { value: "off", label: "Off" },
-                { value: "track", label: "Track Gain" },
-                { value: "album", label: "Album Gain" },
-              ]}
-              onChange={(val) => void setReplayGainMode(val)}
-            />
-          </div>
-        </section>
-
-        {/* Appearance */}
-        <section
-          className="space-y-4 rounded-xl border p-5"
-          style={{
-            backgroundColor: "var(--bg-surface)",
-            borderColor: "var(--border-subtle)",
-          }}
-        >
-          <h3 className="text-sm font-semibold">Appearance</h3>
-
-          <div className="flex items-center justify-between">
-            <span className="text-sm">Theme Mode</span>
-            <CustomSelect<ThemeMode>
-              value={mode}
-              align="right"
-              ariaLabel="Theme mode"
-              className="w-48"
-              options={[
-                { value: "system", label: "Follow Windows System" },
-                { value: "light", label: "Light" },
-                { value: "dark", label: "Dark" },
-              ]}
-              onChange={(val) => setMode(val)}
-            />
-          </div>
-
-          <div className="flex items-center justify-between">
-            <span className="text-sm">Colour Palette</span>
-            <CustomSelect<ThemePalette>
-              value={palette}
-              align="right"
-              ariaLabel="Colour palette"
-              className="w-48"
-              options={PALETTES.map((p) => ({ value: p.id, label: p.label }))}
-              onChange={(val) => setPalette(val)}
-            />
-          </div>
-
-          <div className="flex items-center justify-between">
-            <span className="text-sm">Album Grid Density</span>
-            <CustomSelect<GridDensity>
-              value={density}
-              align="right"
-              ariaLabel="Album grid density"
-              className="w-48"
-              options={[
-                { value: "comfortable", label: "Comfortable" },
-                { value: "compact", label: "Compact" },
-              ]}
-              onChange={(val) => setDensity(val)}
-            />
-          </div>
-
-          <label
-            className="flex items-center justify-between border-t pt-3 text-sm"
-            style={{ borderColor: "var(--border-subtle)" }}
-          >
-            <div>
-              <span>Artwork Accent in Now Playing</span>
-              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                Subtly tints the expanded Now Playing view from the current album cover.
-              </p>
-            </div>
-            <input
-              type="checkbox"
-              checked={artworkAccent}
-              onChange={(e) => setArtworkAccent(e.target.checked)}
-              className="h-4 w-4 accent-[var(--accent)]"
-            />
-          </label>
-        </section>
+              <section
+                className="rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <h4 className="mb-3 text-sm font-semibold">Keyboard Shortcuts</h4>
+                <div className="divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+                  {SHORTCUTS.map((s) => (
+                    <div key={s.keys} className="flex items-center justify-between py-2 text-xs">
+                      <span style={{ color: "var(--text-secondary)" }}>{s.action}</span>
+                      <kbd
+                        className="rounded border px-2 py-0.5 font-mono text-[11px]"
+                        style={{
+                          backgroundColor: "var(--bg-canvas)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        {s.keys}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -1,6 +1,8 @@
 pub mod smtc;
+pub mod taskbar;
 
 pub use smtc::{MediaControlAction, WindowsSmtcBridge};
+pub use taskbar::WindowsTaskbarBridge;
 
 use tonedeaf_core::traits::CoreError;
 use tonedeaf_core::StorageScanner;

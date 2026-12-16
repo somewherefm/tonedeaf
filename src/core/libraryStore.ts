@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { create } from "zustand";
 import type {
   AlbumDetail,
@@ -14,7 +14,10 @@ import type {
   HistoryEntry,
   HomeFeed,
   LibraryTrack,
+  ListeningStats,
+  LoudnessProgress,
   LyricsResult,
+  M3uImportSummary,
   MusicBrainzMatch,
   MusicFolder,
   PlaylistDetail,
@@ -25,6 +28,7 @@ import type {
   SortDirection,
   TrackMetadataUpdate,
   TrackSortField,
+  UnparsableFile,
 } from "./types";
 
 export type EditorTarget =
@@ -57,6 +61,10 @@ interface LibraryState {
   trackSortDir: SortDirection;
   homeFeed: HomeFeed | null;
   history: HistoryEntry[];
+  listeningStats: ListeningStats | null;
+  unparsableFiles: UnparsableFile[];
+  analyzingLoudness: boolean;
+  loudnessProgress: LoudnessProgress | null;
   playlists: PlaylistSummary[];
   selectedPlaylist: PlaylistDetail | null;
   searchResults: SearchResults | null;
@@ -85,8 +93,15 @@ interface LibraryState {
   loadTracks: () => Promise<void>;
   loadFavourites: () => Promise<void>;
   loadHistory: () => Promise<void>;
+  loadListeningStats: () => Promise<void>;
+  loadUnparsableFiles: () => Promise<void>;
+  dismissUnparsableFile: (id: number) => Promise<void>;
+  retryUnparsableFiles: () => Promise<void>;
+  revealInExplorer: (path: string) => Promise<void>;
+  startLoudnessAnalysis: () => Promise<void>;
   getLyrics: (trackId: number) => Promise<LyricsResult | null>;
   fetchOnlineLyrics: (trackId: number) => Promise<LyricsResult | null>;
+  setLyricsOffset: (trackId: number, offsetMs: number) => Promise<number>;
 
   loadPlaylists: () => Promise<void>;
   openPlaylist: (playlistId: number) => Promise<void>;
@@ -97,6 +112,8 @@ interface LibraryState {
   addTrackToPlaylist: (playlistId: number, trackId: number) => Promise<void>;
   removePlaylistTrack: (playlistId: number, position: number) => Promise<void>;
   movePlaylistTrack: (playlistId: number, fromPos: number, toPos: number) => Promise<void>;
+  exportPlaylistM3u8: (playlistId: number, defaultName: string) => Promise<number | null>;
+  importPlaylistM3u8: () => Promise<M3uImportSummary | null>;
 
   openTrackEditor: (track: LibraryTrack) => void;
   openAlbumEditor: (albumId: number) => Promise<void>;
@@ -149,6 +166,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   trackSortDir: "asc",
   homeFeed: null,
   history: [],
+  listeningStats: null,
+  unparsableFiles: [],
+  analyzingLoudness: false,
+  loudnessProgress: null,
   playlists: [],
   selectedPlaylist: null,
   searchResults: null,
@@ -172,6 +193,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
           get().loadFavourites(),
           get().loadPlaylists(),
           get().loadHistory(),
+          get().loadListeningStats(),
+          get().loadUnparsableFiles(),
           curAlbumId !== null ? get().openAlbum(curAlbumId) : Promise.resolve(),
           curArtistId !== null ? get().selectArtist(curArtistId) : Promise.resolve(),
           curPlaylistId !== null ? get().openPlaylist(curPlaylistId) : Promise.resolve(),
@@ -182,7 +205,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       });
       await listen<number>("history:updated", () => {
         void get().loadHistory();
+        void get().loadListeningStats();
         void get().loadHomeFeed();
+      });
+      await listen<LoudnessProgress>("loudness:progress", (event) => {
+        set({ analyzingLoudness: true, loudnessProgress: event.payload });
+      });
+      await listen<number>("loudness:done", () => {
+        set({ analyzingLoudness: false, loudnessProgress: null });
       });
     }
 
@@ -208,6 +238,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       get().loadFavourites(),
       get().loadPlaylists(),
       get().loadHistory(),
+      get().loadListeningStats(),
+      get().loadUnparsableFiles(),
     ]);
   },
 
@@ -260,6 +292,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       get().loadFavourites(),
       get().loadPlaylists(),
       get().loadHistory(),
+      get().loadListeningStats(),
+      get().loadUnparsableFiles(),
     ]);
   },
 
@@ -362,9 +396,42 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     return invoke<LyricsResult | null>("cmd_fetch_online_lyrics", { trackId });
   },
 
+  setLyricsOffset: async (trackId, offsetMs) => {
+    return invoke<number>("cmd_set_lyrics_offset", { trackId, offsetMs });
+  },
+
   loadHistory: async () => {
     const history = await invoke<HistoryEntry[]>("cmd_get_history", { limit: 100 });
     set({ history });
+  },
+
+  loadListeningStats: async () => {
+    const listeningStats = await invoke<ListeningStats>("cmd_get_listening_stats");
+    set({ listeningStats });
+  },
+
+  loadUnparsableFiles: async () => {
+    const unparsableFiles = await invoke<UnparsableFile[]>("cmd_list_unparsable_files");
+    set({ unparsableFiles });
+  },
+
+  dismissUnparsableFile: async (id) => {
+    await invoke("cmd_dismiss_unparsable_file", { id });
+    await get().loadUnparsableFiles();
+  },
+
+  retryUnparsableFiles: async () => {
+    const started = await invoke<boolean>("cmd_retry_unparsable_files");
+    if (started) set({ scanning: true });
+  },
+
+  revealInExplorer: async (path) => {
+    await invoke("cmd_reveal_in_explorer", { path });
+  },
+
+  startLoudnessAnalysis: async () => {
+    const started = await invoke<boolean>("cmd_analyze_library_loudness");
+    if (started) set({ analyzingLoudness: true });
   },
 
   loadPlaylists: async () => {
@@ -426,6 +493,34 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (get().selectedPlaylist?.playlist.id === playlistId) {
       await get().openPlaylist(playlistId);
     }
+  },
+
+  exportPlaylistM3u8: async (playlistId, defaultName) => {
+    const safeName = defaultName.replace(/[\\/:*?"<>|]/g, "_");
+    const targetPath = await save({
+      defaultPath: `${safeName}.m3u8`,
+      filters: [{ name: "M3U8 Playlist", extensions: ["m3u8", "m3u"] }],
+      title: "Export Playlist",
+    });
+    if (!targetPath) return null;
+    return invoke<number>("cmd_export_playlist_m3u8", {
+      playlistId,
+      outPath: targetPath,
+    });
+  },
+
+  importPlaylistM3u8: async () => {
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: "M3U Playlists", extensions: ["m3u8", "m3u"] }],
+      title: "Import M3U8 Playlist",
+    });
+    if (typeof selected !== "string" || !selected) return null;
+    const summary = await invoke<M3uImportSummary>("cmd_import_playlist_m3u8", {
+      m3uPath: selected,
+    });
+    await get().loadPlaylists();
+    return summary;
   },
 
   openTrackEditor: (track) => {

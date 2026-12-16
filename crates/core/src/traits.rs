@@ -74,6 +74,15 @@ pub trait AudioBackend: Send + Sync {
         Ok(())
     }
     fn set_eq_bands(&self, gains_db: &[f32; 10]) -> Result<(), CoreError>;
+    fn set_volume_curve_exponential(&self, _enabled: bool) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn set_playback_speed(&self, _speed: f32) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn set_crossfade_ms(&self, _ms: u32) -> Result<(), CoreError> {
+        Ok(())
+    }
     fn list_output_devices(&self) -> Result<Vec<AudioDeviceInfo>, CoreError>;
     fn select_output_device(&self, device_id: Option<&str>) -> Result<(), CoreError>;
     fn state(&self) -> PlaybackStateSnapshot;

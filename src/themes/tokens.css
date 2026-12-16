@@ -213,6 +213,26 @@ body,
   background-clip: content-box;
 }
 
+/* Zero-flicker theme swap guard */
+:root[data-transitions="suspended"] *,
+:root[data-transitions="suspended"] *::before,
+:root[data-transitions="suspended"] *::after {
+  transition: none !important;
+}
+
+@keyframes ambient-drift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-1.5%, 1.5%, 0) scale(1.04);
+  }
+}
+
+.animate-ambient-drift {
+  animation: ambient-drift 20s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

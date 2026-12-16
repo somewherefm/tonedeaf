@@ -2,22 +2,25 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
-use tonedeaf_audio_rust::RustAudioEngine;
+use tonedeaf_audio_rust::{analyze_track_loudness, RustAudioEngine};
 use tonedeaf_core::db::{
-    add_folder, add_tracks_to_playlist, create_playlist, delete_playlist, get_album_detail,
-    get_albums, get_artist_detail, get_artists, get_history, get_home_feed,
-    get_or_compute_album_accent, get_playlist_detail, get_setting, get_track_by_id,
-    get_track_by_path_norm, get_tracks, get_tracks_by_ids, list_folders, list_playlists,
-    load_queue_state, move_playlist_track, open_database, record_play, remove_folder,
-    remove_playlist_track, rename_playlist, save_playback_position, save_queue_state,
-    search_library, set_setting, toggle_favourite, AlbumDetail, AlbumSummary, ArtistDetail,
-    ArtistSummary, HistoryEntry, HomeFeed, LibraryTrack, MusicFolder, PlaylistDetail,
-    PlaylistSummary, SearchResults,
+    add_folder, add_tracks_to_playlist, create_playlist, delete_playlist,
+    dismiss_unparsable_file, get_album_detail, get_albums, get_artist_detail, get_artists,
+    get_history, get_home_feed, get_listening_stats, get_lyrics_offset_ms,
+    get_or_compute_album_accent, get_playlist_detail, get_random_tracks_excluding, get_setting,
+    get_track_by_id, get_track_by_path_norm, get_tracks, get_tracks_by_ids, list_folders,
+    list_playlists, list_tracks_missing_replaygain, list_unparsable_files, load_queue_state,
+    move_playlist_track, open_database, record_play, remove_folder, remove_playlist_track,
+    rename_playlist, save_playback_position, save_queue_state, search_library,
+    set_lyrics_offset_ms, set_setting, toggle_favourite, update_track_replaygain, AlbumDetail,
+    AlbumSummary, ArtistDetail, ArtistSummary, HistoryEntry, HomeFeed, LibraryTrack,
+    ListeningStats, MusicFolder, PlaylistDetail, PlaylistSummary, SearchResults, UnparsableFile,
 };
 use tonedeaf_core::library::{
     ensure_cover_cached, extract_track_metadata, normalize_path, scan_library, ArtworkAccent,
@@ -25,17 +28,33 @@ use tonedeaf_core::library::{
 };
 use tonedeaf_core::lyrics::{parse_lrc, resolve_local_lyrics, save_cached_lyrics, LyricsResult};
 use tonedeaf_core::metadata_edit::{
-    update_album_metadata_and_sync, update_track_metadata_and_sync, AlbumMetadataUpdate,
+    apply_album_metadata_with_deferral, apply_track_metadata_db_only,
+    update_album_metadata_and_sync, update_track_metadata_and_sync,
+    write_deferred_album_track_tags, write_deferred_track_tags, AlbumMetadataUpdate,
     MusicBrainzMatch, TrackMetadataUpdate,
 };
 use tonedeaf_core::playback::{
     select_replaygain, QueueManager, QueueSnapshot, RepeatMode, ReplayGainMode,
 };
+use tonedeaf_core::playlist_io::{export_playlist_m3u8, import_playlist_m3u8, M3uImportSummary};
 use tonedeaf_core::traits::{
     AudioDeviceInfo, MediaMetadataSnapshot, PlaybackStatus,
 };
 use tonedeaf_core::{AudioBackend, MediaSessionBridge};
-use tonedeaf_platform_windows::{MediaControlAction, WindowsSmtcBridge, WindowsStorageScanner};
+use tonedeaf_platform_windows::{
+    MediaControlAction, WindowsSmtcBridge, WindowsStorageScanner, WindowsTaskbarBridge,
+};
+
+pub enum PendingTagWriteKind {
+    Track(TrackMetadataUpdate),
+    Album(AlbumMetadataUpdate),
+}
+
+pub struct PendingTagWrite {
+    pub track_id: i64,
+    pub path: String,
+    pub kind: PendingTagWriteKind,
+}
 
 pub struct AppState {
     pub db: Arc<Mutex<Connection>>,
@@ -43,16 +62,22 @@ pub struct AppState {
     pub cover_dir: PathBuf,
     pub lyrics_dir: PathBuf,
     pub scanning: Arc<AtomicBool>,
+    pub analyzing_loudness: Arc<AtomicBool>,
     pub audio: Arc<dyn AudioBackend>,
     pub smtc: Arc<dyn MediaSessionBridge>,
+    pub taskbar: Arc<WindowsTaskbarBridge>,
     pub queue: Arc<Mutex<QueueManager>>,
     pub current_track: Arc<Mutex<Option<LibraryTrack>>>,
     pub replaygain_mode: Arc<Mutex<ReplayGainMode>>,
+    pub selected_device_id: Arc<Mutex<Option<String>>>,
+    pub auto_mix_enabled: Arc<AtomicBool>,
     pub restored_position_ms: Arc<AtomicU64>,
     pub explicit_stop: Arc<AtomicBool>,
     pub last_recorded_track_id: Arc<AtomicI64>,
     pub auto_watch_folders: Arc<AtomicBool>,
     pub(crate) watch_tx: mpsc::Sender<WatcherControl>,
+    pub ignored_watch_paths: Arc<Mutex<HashMap<String, Instant>>>,
+    pub pending_tag_writes: Arc<Mutex<Vec<PendingTagWrite>>>,
     pub pending_open_files: Arc<Mutex<Vec<String>>>,
     pub mb_rate_gate: Arc<tokio::sync::Mutex<Option<Instant>>>,
 }
@@ -76,10 +101,40 @@ pub struct FetchedCoverPreview {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct StoredEqProfile {
+    pub enabled: bool,
+    pub gains_db: [f32; 10],
+    pub preset: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EqSettingsPayload {
     pub enabled: bool,
     pub gains_db: [f32; 10],
     pub preset: String,
+    pub device_key: String,
+    pub device_label: String,
+    pub custom_presets: HashMap<String, [f32; 10]>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AudioPrefsPayload {
+    pub playback_speed: f32,
+    pub crossfade_ms: u32,
+    pub exponential_volume: bool,
+    pub auto_mix_enabled: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct MetadataUpdateResult {
+    pub deferred: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct LoudnessProgress {
+    pub analyzed: usize,
+    pub total: usize,
+    pub current_title: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -144,6 +199,23 @@ fn sync_smtc_for_track(
     let _ = smtc.update_timeline(position_ms, duration_ms);
 }
 
+fn sync_window_taskbar_title(
+    app: &AppHandle,
+    taskbar: &WindowsTaskbarBridge,
+    track: Option<&LibraryTrack>,
+    status: PlaybackStatus,
+) {
+    let title = match (status, track) {
+        (PlaybackStatus::Playing, Some(t)) => format!("{} – {}", t.artist, t.title),
+        (PlaybackStatus::Paused, Some(t)) => format!("{} – {} (Paused)", t.artist, t.title),
+        _ => "tonedeaf".to_string(),
+    };
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_title(&title);
+    }
+    taskbar.set_tooltip(&title);
+}
+
 fn build_playback_payload(
     audio: &dyn AudioBackend,
     current_track: &Mutex<Option<LibraryTrack>>,
@@ -176,10 +248,229 @@ fn build_playback_payload(
     }
 }
 
+fn mark_watch_ignored(ignored: &Mutex<HashMap<String, Instant>>, path: &Path) {
+    if let Ok(mut map) = ignored.lock() {
+        let now = Instant::now();
+        map.retain(|_, exp| *exp > now);
+        map.insert(normalize_path(&path.to_string_lossy()), now + Duration::from_secs(6));
+    }
+}
+
+fn is_event_fully_ignored(ignored: &Mutex<HashMap<String, Instant>>, event: &Event) -> bool {
+    if !matches!(event.kind, EventKind::Modify(_)) || event.paths.is_empty() {
+        return false;
+    }
+    let Ok(mut map) = ignored.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    map.retain(|_, exp| *exp > now);
+    event
+        .paths
+        .iter()
+        .all(|p| map.contains_key(&normalize_path(&p.to_string_lossy())))
+}
+
+fn flush_pending_tag_writes_inner(
+    db: &Mutex<Connection>,
+    pending: &Mutex<Vec<PendingTagWrite>>,
+    ignored: &Mutex<HashMap<String, Instant>>,
+    audio: &dyn AudioBackend,
+    force_all: bool,
+) {
+    let active_uri = if force_all {
+        None
+    } else {
+        audio.state().current_uri.map(|u| normalize_path(&u))
+    };
+
+    let to_flush: Vec<PendingTagWrite> = {
+        let Ok(mut guard) = pending.lock() else {
+            return;
+        };
+        let mut ready = Vec::new();
+        let mut keep = Vec::new();
+        for item in guard.drain(..) {
+            let item_norm = normalize_path(&item.path);
+            if force_all || active_uri.as_deref() != Some(item_norm.as_str()) {
+                ready.push(item);
+            } else {
+                keep.push(item);
+            }
+        }
+        *guard = keep;
+        ready
+    };
+
+    for item in to_flush {
+        let p = PathBuf::from(&item.path);
+        mark_watch_ignored(ignored, &p);
+        for attempt in 0..3 {
+            let res = if let Ok(conn) = db.lock() {
+                match &item.kind {
+                    PendingTagWriteKind::Track(u) => {
+                        write_deferred_track_tags(&conn, item.track_id, &p, u)
+                    }
+                    PendingTagWriteKind::Album(u) => {
+                        write_deferred_album_track_tags(&conn, item.track_id, &p, u)
+                    }
+                }
+            } else {
+                break;
+            };
+            if res.is_ok() {
+                break;
+            }
+            if attempt < 2 {
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        }
+    }
+}
+
+fn device_profile_key(device_id: Option<&str>) -> String {
+    match device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => id.to_string(),
+        None => "__default__".to_string(),
+    }
+}
+
+fn device_profile_label(device_id: Option<&str>) -> String {
+    match device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => id.to_string(),
+        None => "Windows Default".to_string(),
+    }
+}
+
+fn load_custom_presets(conn: &Connection) -> HashMap<String, [f32; 10]> {
+    get_setting(conn, "eq_custom_presets_json")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<HashMap<String, [f32; 10]>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn load_eq_for_device(conn: &Connection, device_id: Option<&str>) -> EqSettingsPayload {
+    let key = device_profile_key(device_id);
+    let label = device_profile_label(device_id);
+    let custom_presets = load_custom_presets(conn);
+    let profiles: HashMap<String, StoredEqProfile> = get_setting(conn, "eq_device_profiles_json")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    if let Some(p) = profiles.get(&key) {
+        return EqSettingsPayload {
+            enabled: p.enabled,
+            gains_db: p.gains_db,
+            preset: p.preset.clone(),
+            device_key: key,
+            device_label: label,
+            custom_presets,
+        };
+    }
+
+    let enabled = get_setting(conn, "eq_enabled")
+        .ok()
+        .flatten()
+        .map(|v| v == "true")
+        .unwrap_or(false);
+    let gains_db = get_setting(conn, "eq_gains_json")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<[f32; 10]>(&s).ok())
+        .unwrap_or([0.0; 10]);
+    let preset = get_setting(conn, "eq_preset")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "Flat".to_string());
+
+    EqSettingsPayload {
+        enabled,
+        gains_db,
+        preset,
+        device_key: key,
+        device_label: label,
+        custom_presets,
+    }
+}
+
+fn read_audio_prefs(conn: &Connection) -> AudioPrefsPayload {
+    let playback_speed = get_setting(conn, "playback_speed")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<f32>().ok())
+        .map(|v| v.clamp(0.5, 2.0))
+        .unwrap_or(1.0);
+    let crossfade_ms = get_setting(conn, "crossfade_ms")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(|v| v.min(12_000))
+        .unwrap_or(0);
+    let exponential_volume = read_bool_setting(conn, "exponential_volume", false);
+    let auto_mix_enabled = read_bool_setting(conn, "auto_mix_enabled", false);
+    AudioPrefsPayload {
+        playback_speed,
+        crossfade_ms,
+        exponential_volume,
+        auto_mix_enabled,
+    }
+}
+
+fn maybe_extend_auto_mix_inner(
+    app: &AppHandle,
+    db: &Mutex<Connection>,
+    queue: &Mutex<QueueManager>,
+    audio: &dyn AudioBackend,
+    replaygain_mode: &Mutex<ReplayGainMode>,
+    auto_mix_enabled: &AtomicBool,
+) {
+    if !auto_mix_enabled.load(Ordering::Acquire) {
+        return;
+    }
+    let exclude_ids: Vec<i64> = {
+        let Ok(q) = queue.lock() else {
+            return;
+        };
+        if q.items.is_empty() || q.repeat_mode != RepeatMode::Off {
+            return;
+        }
+        let cur = q.cursor.unwrap_or(0);
+        let remaining = q.items.len().saturating_sub(cur + 1);
+        if remaining > 1 {
+            return;
+        }
+        q.items.iter().map(|t| t.id).collect()
+    };
+
+    let mix_tracks = {
+        let Ok(conn) = db.lock() else {
+            return;
+        };
+        get_random_tracks_excluding(&conn, &exclude_ids, 15).unwrap_or_default()
+    };
+    if mix_tracks.is_empty() {
+        return;
+    }
+
+    {
+        let Ok(mut q) = queue.lock() else {
+            return;
+        };
+        q.append_mix_tracks(mix_tracks);
+    }
+    persist_queue(db, queue);
+    emit_queue(app, queue);
+    sync_next_gapless_uri(audio, queue, replaygain_mode);
+}
+
 fn start_track_playback(
     app: &AppHandle,
     audio: &dyn AudioBackend,
     smtc: &dyn MediaSessionBridge,
+    taskbar: &WindowsTaskbarBridge,
     cover_dir: &Path,
     current_track_slot: &Mutex<Option<LibraryTrack>>,
     replaygain_mode: &Mutex<ReplayGainMode>,
@@ -220,6 +511,9 @@ fn start_track_playback(
         payload.position_ms,
         payload.status,
     );
+    taskbar.set_status(payload.status);
+    taskbar.set_progress(payload.position_ms, payload.duration_ms);
+    sync_window_taskbar_title(app, taskbar, Some(&track), payload.status);
     let _ = app.emit("playback:state", payload.clone());
     Ok(payload)
 }
@@ -270,6 +564,14 @@ fn do_pause(app: &AppHandle, state: &AppState) -> Result<PlaybackStatePayload, S
     let _ = state
         .smtc
         .update_timeline(payload.position_ms, payload.duration_ms);
+    state.taskbar.set_status(payload.status);
+    state.taskbar.set_progress(payload.position_ms, payload.duration_ms);
+    sync_window_taskbar_title(
+        app,
+        state.taskbar.as_ref(),
+        payload.track.as_ref(),
+        payload.status,
+    );
     let _ = app.emit("playback:state", payload.clone());
     Ok(payload)
 }
@@ -295,6 +597,7 @@ fn do_resume(app: &AppHandle, state: &AppState) -> Result<PlaybackStatePayload, 
                 app,
                 state.audio.as_ref(),
                 state.smtc.as_ref(),
+                state.taskbar.as_ref(),
                 &state.cover_dir,
                 &state.current_track,
                 &state.replaygain_mode,
@@ -318,6 +621,14 @@ fn do_resume(app: &AppHandle, state: &AppState) -> Result<PlaybackStatePayload, 
     let _ = state
         .smtc
         .update_timeline(payload.position_ms, payload.duration_ms);
+    state.taskbar.set_status(payload.status);
+    state.taskbar.set_progress(payload.position_ms, payload.duration_ms);
+    sync_window_taskbar_title(
+        app,
+        state.taskbar.as_ref(),
+        payload.track.as_ref(),
+        payload.status,
+    );
     let _ = app.emit("playback:state", payload.clone());
     Ok(payload)
 }
@@ -325,6 +636,13 @@ fn do_resume(app: &AppHandle, state: &AppState) -> Result<PlaybackStatePayload, 
 fn do_stop(app: &AppHandle, state: &AppState) -> Result<PlaybackStatePayload, String> {
     state.explicit_stop.store(true, Ordering::Release);
     state.audio.stop().map_err(|e| e.to_string())?;
+    flush_pending_tag_writes_inner(
+        &state.db,
+        &state.pending_tag_writes,
+        &state.ignored_watch_paths,
+        state.audio.as_ref(),
+        true,
+    );
     if let Ok(mut guard) = state.current_track.lock() {
         *guard = None;
     }
@@ -334,6 +652,8 @@ fn do_stop(app: &AppHandle, state: &AppState) -> Result<PlaybackStatePayload, St
         &state.restored_position_ms,
     );
     let _ = state.smtc.set_playback_status(PlaybackStatus::Stopped);
+    state.taskbar.set_status(PlaybackStatus::Stopped);
+    sync_window_taskbar_title(app, state.taskbar.as_ref(), None, PlaybackStatus::Stopped);
     let _ = app.emit("playback:state", payload.clone());
     Ok(payload)
 }
@@ -346,21 +666,40 @@ fn do_next(app: &AppHandle, state: &AppState) -> Result<PlaybackStatePayload, St
     persist_queue(&state.db, &state.queue);
     emit_queue(app, &state.queue);
     sync_next_gapless_uri(state.audio.as_ref(), &state.queue, &state.replaygain_mode);
+    maybe_extend_auto_mix_inner(
+        app,
+        &state.db,
+        &state.queue,
+        state.audio.as_ref(),
+        &state.replaygain_mode,
+        &state.auto_mix_enabled,
+    );
 
     match next_track {
-        Some(track) => start_track_playback(
-            app,
-            state.audio.as_ref(),
-            state.smtc.as_ref(),
-            &state.cover_dir,
-            &state.current_track,
-            &state.replaygain_mode,
-            &state.restored_position_ms,
-            &state.explicit_stop,
-            &state.last_recorded_track_id,
-            track,
-            None,
-        ),
+        Some(track) => {
+            let res = start_track_playback(
+                app,
+                state.audio.as_ref(),
+                state.smtc.as_ref(),
+                state.taskbar.as_ref(),
+                &state.cover_dir,
+                &state.current_track,
+                &state.replaygain_mode,
+                &state.restored_position_ms,
+                &state.explicit_stop,
+                &state.last_recorded_track_id,
+                track,
+                None,
+            );
+            flush_pending_tag_writes_inner(
+                &state.db,
+                &state.pending_tag_writes,
+                &state.ignored_watch_paths,
+                state.audio.as_ref(),
+                false,
+            );
+            res
+        }
         None => do_stop(app, state),
     }
 }
@@ -375,6 +714,7 @@ fn do_prev(app: &AppHandle, state: &AppState) -> Result<PlaybackStatePayload, St
             &state.restored_position_ms,
         );
         let _ = state.smtc.update_timeline(0, payload.duration_ms);
+        state.taskbar.set_progress(0, payload.duration_ms);
         let _ = app.emit("playback:state", payload.clone());
         return Ok(payload);
     }
@@ -388,19 +728,30 @@ fn do_prev(app: &AppHandle, state: &AppState) -> Result<PlaybackStatePayload, St
     sync_next_gapless_uri(state.audio.as_ref(), &state.queue, &state.replaygain_mode);
 
     match prev_track {
-        Some(track) => start_track_playback(
-            app,
-            state.audio.as_ref(),
-            state.smtc.as_ref(),
-            &state.cover_dir,
-            &state.current_track,
-            &state.replaygain_mode,
-            &state.restored_position_ms,
-            &state.explicit_stop,
-            &state.last_recorded_track_id,
-            track,
-            None,
-        ),
+        Some(track) => {
+            let res = start_track_playback(
+                app,
+                state.audio.as_ref(),
+                state.smtc.as_ref(),
+                state.taskbar.as_ref(),
+                &state.cover_dir,
+                &state.current_track,
+                &state.replaygain_mode,
+                &state.restored_position_ms,
+                &state.explicit_stop,
+                &state.last_recorded_track_id,
+                track,
+                None,
+            );
+            flush_pending_tag_writes_inner(
+                &state.db,
+                &state.pending_tag_writes,
+                &state.ignored_watch_paths,
+                state.audio.as_ref(),
+                false,
+            );
+            res
+        }
         None => Ok(build_playback_payload(
             state.audio.as_ref(),
             &state.current_track,
@@ -558,6 +909,7 @@ fn open_external_audio_files(app: &AppHandle, raw_paths: &[String]) -> Result<()
             app,
             state.audio.as_ref(),
             state.smtc.as_ref(),
+            state.taskbar.as_ref(),
             &state.cover_dir,
             &state.current_track,
             &state.replaygain_mode,
@@ -579,7 +931,7 @@ fn get_app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
     let musicbrainz_enabled = read_bool_setting(&conn, "musicbrainz_enabled", false);
 
     Ok(AppInfo {
-        name: "Tonedeaf",
+        name: "tonedeaf",
         version: env!("CARGO_PKG_VERSION"),
         cover_dir: state.cover_dir.to_string_lossy().into_owned(),
         auto_rescan_on_launch: auto_rescan,
@@ -793,18 +1145,20 @@ fn cmd_get_lyrics(
     state: State<'_, AppState>,
     track_id: i64,
 ) -> Result<Option<LyricsResult>, String> {
-    let track = {
+    let (track, offset_ms) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        get_track_by_id(&conn, track_id).map_err(|e| e.to_string())?
+        let t = get_track_by_id(&conn, track_id).map_err(|e| e.to_string())?;
+        let offset = get_lyrics_offset_ms(&conn, track_id).unwrap_or(0);
+        (t, offset)
     };
     let Some(track) = track else {
         return Ok(None);
     };
-    Ok(resolve_local_lyrics(
-        Path::new(&track.path),
-        &state.lyrics_dir,
-        track_id,
-    ))
+    let mut res = resolve_local_lyrics(Path::new(&track.path), &state.lyrics_dir, track_id);
+    if let Some(ref mut r) = res {
+        r.offset_ms = offset_ms;
+    }
+    Ok(res)
 }
 
 #[derive(Deserialize)]
@@ -830,12 +1184,14 @@ async fn cmd_fetch_online_lyrics(
 
     let duration_secs = (track.duration_ms / 1000).max(1);
     let client = reqwest::Client::builder()
-        .user_agent("Tonedeaf/0.1.0 (https://github.com/tonedeaf)")
+        .user_agent("tonedeaf/1.0.0 (https://github.com/somewherefm/tonedeaf)")
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
 
-    let resp = client
+    let mut raw: Option<String> = None;
+
+    if let Ok(resp) = client
         .get("https://lrclib.net/api/get")
         .query(&[
             ("track_name", track.title.as_str()),
@@ -845,28 +1201,81 @@ async fn cmd_fetch_online_lyrics(
         ])
         .send()
         .await
-        .map_err(|e| format!("LRCLIB request failed: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Ok(None);
+    {
+        if resp.status().is_success() {
+            if let Ok(body) = resp.json::<LrcLibResponse>().await {
+                raw = body
+                    .synced_lyrics
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| body.plain_lyrics.filter(|s| !s.trim().is_empty()));
+            }
+        }
     }
 
-    let body: LrcLibResponse = resp
-        .json()
-        .await
-        .map_err(|e| format!("LRCLIB parse error: {e}"))?;
+    // Fallback to LRCLIB search endpoint when exact duration/album match fails
+    if raw.is_none() {
+        let unknown_artist = track.artist.trim().is_empty()
+            || track.artist.eq_ignore_ascii_case("unknown artist");
+        let search_req = if unknown_artist {
+            client
+                .get("https://lrclib.net/api/search")
+                .query(&[("q", track.title.as_str())])
+        } else {
+            client
+                .get("https://lrclib.net/api/search")
+                .query(&[
+                    ("track_name", track.title.as_str()),
+                    ("artist_name", track.artist.as_str()),
+                ])
+        };
 
-    let raw = body
-        .synced_lyrics
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| body.plain_lyrics.filter(|s| !s.trim().is_empty()));
+        let resp = search_req
+            .send()
+            .await
+            .map_err(|e| format!("LRCLIB search failed: {e}"))?;
+        if resp.status().is_success() {
+            if let Ok(results) = resp.json::<Vec<LrcLibResponse>>().await {
+                raw = results
+                    .iter()
+                    .find_map(|item| {
+                        item.synced_lyrics
+                            .as_ref()
+                            .filter(|s| !s.trim().is_empty())
+                            .cloned()
+                    })
+                    .or_else(|| {
+                        results.into_iter().find_map(|item| {
+                            item.plain_lyrics.filter(|s| !s.trim().is_empty())
+                        })
+                    });
+            }
+        }
+    }
 
     let Some(raw_text) = raw else {
         return Ok(None);
     };
 
     let _ = save_cached_lyrics(&lyrics_dir, track_id, &raw_text);
-    Ok(Some(parse_lrc(&raw_text, "LRCLIB")))
+    let offset_ms = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| get_lyrics_offset_ms(&conn, track_id).ok())
+        .unwrap_or(0);
+    let mut parsed = parse_lrc(&raw_text, "LRCLIB");
+    parsed.offset_ms = offset_ms;
+    Ok(Some(parsed))
+}
+
+#[tauri::command]
+fn cmd_set_lyrics_offset(
+    state: State<'_, AppState>,
+    track_id: i64,
+    offset_ms: i64,
+) -> Result<i64, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    set_lyrics_offset_ms(&conn, track_id, offset_ms).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1013,6 +1422,7 @@ fn reload_updated_tracks_in_player(
                 app,
                 state.audio.as_ref(),
                 state.smtc.as_ref(),
+                state.taskbar.as_ref(),
                 &state.cover_dir,
                 &state.current_track,
                 &state.replaygain_mode,
@@ -1032,6 +1442,12 @@ fn reload_updated_tracks_in_player(
                 state.audio.as_ref(),
                 &state.current_track,
                 &state.restored_position_ms,
+            );
+            sync_window_taskbar_title(
+                app,
+                state.taskbar.as_ref(),
+                payload.track.as_ref(),
+                payload.status,
             );
             let _ = app.emit("playback:state", payload);
         }
@@ -1057,7 +1473,7 @@ fn cmd_update_track_metadata(
     state: State<'_, AppState>,
     track_id: i64,
     update: TrackMetadataUpdate,
-) -> Result<(), String> {
+) -> Result<MetadataUpdateResult, String> {
     let audio_snap = state.audio.state();
     let is_active_loaded = audio_snap.status != PlaybackStatus::Stopped
         && state
@@ -1067,28 +1483,37 @@ fn cmd_update_track_metadata(
             .and_then(|g| g.as_ref().map(|t| t.id == track_id))
             .unwrap_or(false);
 
-    let resume_info = if is_active_loaded {
-        let was_playing = audio_snap.status == PlaybackStatus::Playing;
-        let pos_ms = audio_snap.position_ms;
-        state.explicit_stop.store(true, Ordering::Release);
-        let _ = state.audio.stop();
-        Some((was_playing, pos_ms))
-    } else {
-        None
-    };
+    if is_active_loaded {
+        let path = {
+            let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+            apply_track_metadata_db_only(&mut conn, track_id, &state.cover_dir, &update)
+                .map_err(|e| e.to_string())?
+        };
+        if let Ok(mut pending) = state.pending_tag_writes.lock() {
+            pending.retain(|p| p.track_id != track_id);
+            pending.push(PendingTagWrite {
+                track_id,
+                path,
+                kind: PendingTagWriteKind::Track(update),
+            });
+        }
+        reload_updated_tracks_in_player(&app, &state, &[track_id], false, None);
+        return Ok(MetadataUpdateResult { deferred: true });
+    }
 
+    if let Ok(conn) = state.db.lock() {
+        if let Ok(Some(t)) = get_track_by_id(&conn, track_id) {
+            mark_watch_ignored(&state.ignored_watch_paths, Path::new(&t.path));
+        }
+    }
     {
         let mut conn = state.db.lock().map_err(|e| e.to_string())?;
         update_track_metadata_and_sync(&mut conn, track_id, &state.cover_dir, &update)
             .map_err(|e| e.to_string())?;
     }
 
-    let (was_playing, resume_pos_ms) = match resume_info {
-        Some((wp, pos)) => (wp, Some(pos)),
-        None => (false, None),
-    };
-    reload_updated_tracks_in_player(&app, &state, &[track_id], was_playing, resume_pos_ms);
-    Ok(())
+    reload_updated_tracks_in_player(&app, &state, &[track_id], false, None);
+    Ok(MetadataUpdateResult { deferred: false })
 }
 
 #[tauri::command]
@@ -1097,33 +1522,59 @@ fn cmd_update_album_metadata(
     state: State<'_, AppState>,
     album_id: i64,
     update: AlbumMetadataUpdate,
-) -> Result<(), String> {
-    let track_ids: Vec<i64> = {
+) -> Result<MetadataUpdateResult, String> {
+    let tracks_info: Vec<(i64, String)> = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let detail = get_album_detail(&conn, album_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "album not found".to_string())?;
-        detail.tracks.into_iter().map(|t| t.id).collect()
+        detail.tracks.into_iter().map(|t| (t.id, t.path)).collect()
     };
+    let track_ids: Vec<i64> = tracks_info.iter().map(|(id, _)| *id).collect();
 
     let audio_snap = state.audio.state();
-    let active_in_album = audio_snap.status != PlaybackStatus::Stopped
-        && state
+    let active_track_id = if audio_snap.status != PlaybackStatus::Stopped {
+        state
             .current_track
             .lock()
             .ok()
-            .and_then(|g| g.as_ref().map(|t| track_ids.contains(&t.id)))
-            .unwrap_or(false);
-
-    let resume_info = if active_in_album {
-        let was_playing = audio_snap.status == PlaybackStatus::Playing;
-        let pos_ms = audio_snap.position_ms;
-        state.explicit_stop.store(true, Ordering::Release);
-        let _ = state.audio.stop();
-        Some((was_playing, pos_ms))
+            .and_then(|g| g.as_ref().map(|t| t.id))
+            .filter(|id| track_ids.contains(id))
     } else {
         None
     };
+
+    for (_, raw_path) in &tracks_info {
+        mark_watch_ignored(&state.ignored_watch_paths, Path::new(raw_path));
+    }
+
+    if let Some(locked_id) = active_track_id {
+        let deferred_paths = {
+            let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+            apply_album_metadata_with_deferral(
+                &mut conn,
+                album_id,
+                &state.cover_dir,
+                &update,
+                Some(locked_id),
+            )
+            .map_err(|e| e.to_string())?
+        };
+        if let Ok(mut pending) = state.pending_tag_writes.lock() {
+            for (tid, path) in &deferred_paths {
+                pending.retain(|p| p.track_id != *tid);
+                pending.push(PendingTagWrite {
+                    track_id: *tid,
+                    path: path.clone(),
+                    kind: PendingTagWriteKind::Album(update.clone()),
+                });
+            }
+        }
+        reload_updated_tracks_in_player(&app, &state, &track_ids, false, None);
+        return Ok(MetadataUpdateResult {
+            deferred: !deferred_paths.is_empty(),
+        });
+    }
 
     {
         let mut conn = state.db.lock().map_err(|e| e.to_string())?;
@@ -1131,12 +1582,8 @@ fn cmd_update_album_metadata(
             .map_err(|e| e.to_string())?;
     }
 
-    let (was_playing, resume_pos_ms) = match resume_info {
-        Some((wp, pos)) => (wp, Some(pos)),
-        None => (false, None),
-    };
-    reload_updated_tracks_in_player(&app, &state, &track_ids, was_playing, resume_pos_ms);
-    Ok(())
+    reload_updated_tracks_in_player(&app, &state, &track_ids, false, None);
+    Ok(MetadataUpdateResult { deferred: false })
 }
 
 #[derive(Deserialize)]
@@ -1528,7 +1975,7 @@ async fn cmd_search_musicbrainz(
     }
 
     let client = reqwest::Client::builder()
-        .user_agent("TonedeafPlayer/0.1.0 ( https://github.com/tonedeaf-player/tonedeaf; mailto:dev@tonedeaf.app )")
+        .user_agent("tonedeaf/1.0.0 ( https://github.com/somewherefm/tonedeaf; mailto:dev@tonedeaf.app )")
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
@@ -1624,7 +2071,7 @@ async fn cmd_fetch_musicbrainz_cover(
     }
 
     let client = reqwest::Client::builder()
-        .user_agent("Tonedeaf/0.1.0 (https://github.com/tonedeaf)")
+        .user_agent("tonedeaf/1.0.0 (https://github.com/somewherefm/tonedeaf)")
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
@@ -1717,10 +2164,11 @@ fn cmd_player_play_track(
     emit_queue(&app, &state.queue);
     sync_next_gapless_uri(state.audio.as_ref(), &state.queue, &state.replaygain_mode);
 
-    start_track_playback(
+    let res = start_track_playback(
         &app,
         state.audio.as_ref(),
         state.smtc.as_ref(),
+        state.taskbar.as_ref(),
         &state.cover_dir,
         &state.current_track,
         &state.replaygain_mode,
@@ -1729,7 +2177,23 @@ fn cmd_player_play_track(
         &state.last_recorded_track_id,
         track,
         None,
-    )
+    );
+    flush_pending_tag_writes_inner(
+        &state.db,
+        &state.pending_tag_writes,
+        &state.ignored_watch_paths,
+        state.audio.as_ref(),
+        false,
+    );
+    maybe_extend_auto_mix_inner(
+        &app,
+        &state.db,
+        &state.queue,
+        state.audio.as_ref(),
+        &state.replaygain_mode,
+        &state.auto_mix_enabled,
+    );
+    res
 }
 
 #[tauri::command]
@@ -1758,10 +2222,11 @@ fn cmd_player_play_tracks(
     emit_queue(&app, &state.queue);
     sync_next_gapless_uri(state.audio.as_ref(), &state.queue, &state.replaygain_mode);
 
-    start_track_playback(
+    let res = start_track_playback(
         &app,
         state.audio.as_ref(),
         state.smtc.as_ref(),
+        state.taskbar.as_ref(),
         &state.cover_dir,
         &state.current_track,
         &state.replaygain_mode,
@@ -1770,7 +2235,23 @@ fn cmd_player_play_tracks(
         &state.last_recorded_track_id,
         first,
         None,
-    )
+    );
+    flush_pending_tag_writes_inner(
+        &state.db,
+        &state.pending_tag_writes,
+        &state.ignored_watch_paths,
+        state.audio.as_ref(),
+        false,
+    );
+    maybe_extend_auto_mix_inner(
+        &app,
+        &state.db,
+        &state.queue,
+        state.audio.as_ref(),
+        &state.replaygain_mode,
+        &state.auto_mix_enabled,
+    );
+    res
 }
 
 #[tauri::command]
@@ -1882,6 +2363,7 @@ fn cmd_player_list_devices(state: State<'_, AppState>) -> Result<Vec<AudioDevice
 
 #[tauri::command]
 fn cmd_player_select_device(
+    app: AppHandle,
     state: State<'_, AppState>,
     device_id: Option<String>,
 ) -> Result<(), String> {
@@ -1889,9 +2371,17 @@ fn cmd_player_select_device(
         .audio
         .select_output_device(device_id.as_deref())
         .map_err(|e| e.to_string())?;
-    if let Ok(conn) = state.db.lock() {
-        let _ = set_setting(&conn, "output_device_id", device_id.as_deref().unwrap_or(""));
+    if let Ok(mut guard) = state.selected_device_id.lock() {
+        *guard = device_id.clone();
     }
+    let eq_payload = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let _ = set_setting(&conn, "output_device_id", device_id.as_deref().unwrap_or(""));
+        load_eq_for_device(&conn, device_id.as_deref())
+    };
+    let _ = state.audio.set_eq_enabled(eq_payload.enabled);
+    let _ = state.audio.set_eq_bands(&eq_payload.gains_db);
+    let _ = app.emit("eq:updated", eq_payload);
     Ok(())
 }
 
@@ -1931,23 +2421,13 @@ fn cmd_player_set_repeat(
 
 #[tauri::command]
 fn cmd_player_get_eq(state: State<'_, AppState>) -> Result<EqSettingsPayload, String> {
+    let dev = state
+        .selected_device_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let enabled = get_setting(&conn, "eq_enabled")
-        .map_err(|e| e.to_string())?
-        .map(|v| v == "true")
-        .unwrap_or(false);
-    let gains_db = get_setting(&conn, "eq_gains_json")
-        .map_err(|e| e.to_string())?
-        .and_then(|s| serde_json::from_str::<[f32; 10]>(&s).ok())
-        .unwrap_or([0.0; 10]);
-    let preset = get_setting(&conn, "eq_preset")
-        .map_err(|e| e.to_string())?
-        .unwrap_or_else(|| "Flat".to_string());
-    Ok(EqSettingsPayload {
-        enabled,
-        gains_db,
-        preset,
-    })
+    Ok(load_eq_for_device(&conn, dev.as_deref()))
 }
 
 #[tauri::command]
@@ -1959,13 +2439,258 @@ fn cmd_player_set_eq(
 ) -> Result<(), String> {
     state.audio.set_eq_enabled(enabled).map_err(|e| e.to_string())?;
     state.audio.set_eq_bands(&gains_db).map_err(|e| e.to_string())?;
+    let dev = state
+        .selected_device_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let key = device_profile_key(dev.as_deref());
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     set_setting(&conn, "eq_enabled", if enabled { "true" } else { "false" })
         .map_err(|e| e.to_string())?;
     let json = serde_json::to_string(&gains_db).map_err(|e| e.to_string())?;
     set_setting(&conn, "eq_gains_json", &json).map_err(|e| e.to_string())?;
     set_setting(&conn, "eq_preset", &preset).map_err(|e| e.to_string())?;
+
+    let mut profiles: HashMap<String, StoredEqProfile> = get_setting(&conn, "eq_device_profiles_json")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    profiles.insert(
+        key,
+        StoredEqProfile {
+            enabled,
+            gains_db,
+            preset,
+        },
+    );
+    if let Ok(p_json) = serde_json::to_string(&profiles) {
+        let _ = set_setting(&conn, "eq_device_profiles_json", &p_json);
+    }
     Ok(())
+}
+
+#[tauri::command]
+fn cmd_player_save_eq_preset(
+    state: State<'_, AppState>,
+    name: String,
+    gains_db: [f32; 10],
+) -> Result<HashMap<String, [f32; 10]>, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Preset name cannot be empty.".into());
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut presets = load_custom_presets(&conn);
+    presets.insert(trimmed.to_string(), gains_db);
+    let json = serde_json::to_string(&presets).map_err(|e| e.to_string())?;
+    set_setting(&conn, "eq_custom_presets_json", &json).map_err(|e| e.to_string())?;
+    Ok(presets)
+}
+
+#[tauri::command]
+fn cmd_player_delete_eq_preset(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<HashMap<String, [f32; 10]>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut presets = load_custom_presets(&conn);
+    presets.remove(name.trim());
+    let json = serde_json::to_string(&presets).map_err(|e| e.to_string())?;
+    set_setting(&conn, "eq_custom_presets_json", &json).map_err(|e| e.to_string())?;
+    Ok(presets)
+}
+
+#[tauri::command]
+fn cmd_player_get_audio_prefs(state: State<'_, AppState>) -> Result<AudioPrefsPayload, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    Ok(read_audio_prefs(&conn))
+}
+
+#[tauri::command]
+fn cmd_player_set_audio_prefs(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    prefs: AudioPrefsPayload,
+) -> Result<AudioPrefsPayload, String> {
+    let clean = AudioPrefsPayload {
+        playback_speed: prefs.playback_speed.clamp(0.5, 2.0),
+        crossfade_ms: prefs.crossfade_ms.min(12_000),
+        exponential_volume: prefs.exponential_volume,
+        auto_mix_enabled: prefs.auto_mix_enabled,
+    };
+
+    state
+        .audio
+        .set_playback_speed(clean.playback_speed)
+        .map_err(|e| e.to_string())?;
+    state
+        .audio
+        .set_crossfade_ms(clean.crossfade_ms)
+        .map_err(|e| e.to_string())?;
+    state
+        .audio
+        .set_volume_curve_exponential(clean.exponential_volume)
+        .map_err(|e| e.to_string())?;
+    state
+        .auto_mix_enabled
+        .store(clean.auto_mix_enabled, Ordering::Release);
+
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let _ = set_setting(&conn, "playback_speed", &clean.playback_speed.to_string());
+        let _ = set_setting(&conn, "crossfade_ms", &clean.crossfade_ms.to_string());
+        let _ = set_setting(
+            &conn,
+            "exponential_volume",
+            if clean.exponential_volume { "true" } else { "false" },
+        );
+        let _ = set_setting(
+            &conn,
+            "auto_mix_enabled",
+            if clean.auto_mix_enabled { "true" } else { "false" },
+        );
+    }
+
+    if clean.auto_mix_enabled {
+        maybe_extend_auto_mix_inner(
+            &app,
+            &state.db,
+            &state.queue,
+            state.audio.as_ref(),
+            &state.replaygain_mode,
+            &state.auto_mix_enabled,
+        );
+    }
+    Ok(clean)
+}
+
+#[tauri::command]
+fn cmd_player_set_playback_speed(state: State<'_, AppState>, speed: f32) -> Result<f32, String> {
+    let clamped = speed.clamp(0.5, 2.0);
+    state
+        .audio
+        .set_playback_speed(clamped)
+        .map_err(|e| e.to_string())?;
+    if let Ok(conn) = state.db.lock() {
+        let _ = set_setting(&conn, "playback_speed", &clamped.to_string());
+    }
+    Ok(clamped)
+}
+
+#[tauri::command]
+fn cmd_list_unparsable_files(state: State<'_, AppState>) -> Result<Vec<UnparsableFile>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    list_unparsable_files(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_dismiss_unparsable_file(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    dismiss_unparsable_file(&conn, id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_retry_unparsable_files(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(spawn_background_scan(&app, &state))
+}
+
+#[tauri::command]
+fn cmd_reveal_in_explorer(path: String) -> Result<(), String> {
+    let arg = format!("/select,{path}");
+    std::process::Command::new("explorer")
+        .arg(arg)
+        .spawn()
+        .map_err(|e| format!("failed to launch Explorer: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn cmd_export_playlist_m3u8(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    out_path: String,
+) -> Result<usize, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    export_playlist_m3u8(&conn, playlist_id, Path::new(&out_path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_import_playlist_m3u8(
+    state: State<'_, AppState>,
+    m3u_path: String,
+) -> Result<M3uImportSummary, String> {
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    import_playlist_m3u8(&mut conn, Path::new(&m3u_path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_get_listening_stats(state: State<'_, AppState>) -> Result<ListeningStats, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    get_listening_stats(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_analyze_library_loudness(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    if state
+        .analyzing_loudness
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(false);
+    }
+
+    let handle = app.clone();
+    let db_path = state.db_path.clone();
+    let flag = Arc::clone(&state.analyzing_loudness);
+
+    std::thread::Builder::new()
+        .name("tonedeaf-loudness-scan".into())
+        .spawn(move || {
+            let jobs: Vec<(i64, String)> = open_database(&db_path)
+                .ok()
+                .and_then(|c| list_tracks_missing_replaygain(&c).ok())
+                .unwrap_or_default();
+            let total = jobs.len();
+            if let Ok(conn) = open_database(&db_path) {
+                for (idx, (track_id, path_str)) in jobs.into_iter().enumerate() {
+                    let title = Path::new(&path_str)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Track")
+                        .to_string();
+                    let _ = handle.emit(
+                        "loudness:progress",
+                        LoudnessProgress {
+                            analyzed: idx + 1,
+                            total,
+                            current_title: title,
+                        },
+                    );
+                    if let Ok((gain_db, peak)) = analyze_track_loudness(&path_str) {
+                        let _ = update_track_replaygain(&conn, track_id, gain_db, peak);
+                    }
+                }
+            }
+            flag.store(false, Ordering::SeqCst);
+            let _ = handle.emit("loudness:done", total);
+            let _ = handle.emit(
+                "library:updated",
+                ScanSummary {
+                    total_files: total,
+                    added: 0,
+                    updated: total,
+                    unchanged: 0,
+                    relinked: 0,
+                    marked_missing: 0,
+                    errors: 0,
+                },
+            );
+        })
+        .map_err(|e| e.to_string())?;
+
+    Ok(true)
 }
 
 #[tauri::command]
@@ -2032,6 +2757,7 @@ fn cmd_queue_play_next(
             &app,
             state.audio.as_ref(),
             state.smtc.as_ref(),
+            state.taskbar.as_ref(),
             &state.cover_dir,
             &state.current_track,
             &state.replaygain_mode,
@@ -2078,6 +2804,7 @@ fn cmd_queue_add(
             &app,
             state.audio.as_ref(),
             state.smtc.as_ref(),
+            state.taskbar.as_ref(),
             &state.cover_dir,
             &state.current_track,
             &state.replaygain_mode,
@@ -2107,10 +2834,11 @@ fn cmd_queue_play_at(
     emit_queue(&app, &state.queue);
     sync_next_gapless_uri(state.audio.as_ref(), &state.queue, &state.replaygain_mode);
 
-    start_track_playback(
+    let res = start_track_playback(
         &app,
         state.audio.as_ref(),
         state.smtc.as_ref(),
+        state.taskbar.as_ref(),
         &state.cover_dir,
         &state.current_track,
         &state.replaygain_mode,
@@ -2119,7 +2847,23 @@ fn cmd_queue_play_at(
         &state.last_recorded_track_id,
         track,
         None,
-    )
+    );
+    flush_pending_tag_writes_inner(
+        &state.db,
+        &state.pending_tag_writes,
+        &state.ignored_watch_paths,
+        state.audio.as_ref(),
+        false,
+    );
+    maybe_extend_auto_mix_inner(
+        &app,
+        &state.db,
+        &state.queue,
+        state.audio.as_ref(),
+        &state.replaygain_mode,
+        &state.auto_mix_enabled,
+    );
+    res
 }
 
 #[tauri::command]
@@ -2177,6 +2921,8 @@ fn cmd_queue_clear(app: AppHandle, state: State<'_, AppState>) -> Result<QueueSn
         &state.restored_position_ms,
     );
     let _ = state.smtc.set_playback_status(PlaybackStatus::Stopped);
+    state.taskbar.set_status(PlaybackStatus::Stopped);
+    sync_window_taskbar_title(&app, state.taskbar.as_ref(), None, PlaybackStatus::Stopped);
     let _ = app.emit("playback:state", payload);
     Ok(snap)
 }
@@ -2217,16 +2963,8 @@ pub fn run() {
                 load_queue_state(&conn).unwrap_or_else(|_| (QueueManager::default(), 0, 0.8, None));
             let restored_track = loaded_queue.current_track().cloned();
 
-            let eq_enabled = get_setting(&conn, "eq_enabled")
-                .ok()
-                .flatten()
-                .map(|v| v == "true")
-                .unwrap_or(false);
-            let eq_gains = get_setting(&conn, "eq_gains_json")
-                .ok()
-                .flatten()
-                .and_then(|s| serde_json::from_str::<[f32; 10]>(&s).ok())
-                .unwrap_or([0.0; 10]);
+            let eq_payload = load_eq_for_device(&conn, device_id.as_deref());
+            let audio_prefs = read_audio_prefs(&conn);
             let rg_mode = get_setting(&conn, "replaygain_mode")
                 .ok()
                 .flatten()
@@ -2235,34 +2973,58 @@ pub fn run() {
 
             let audio: Arc<dyn AudioBackend> = Arc::new(RustAudioEngine::new());
             let _ = audio.set_volume(volume);
-            let _ = audio.set_eq_enabled(eq_enabled);
-            let _ = audio.set_eq_bands(&eq_gains);
+            let _ = audio.set_eq_enabled(eq_payload.enabled);
+            let _ = audio.set_eq_bands(&eq_payload.gains_db);
+            let _ = audio.set_volume_curve_exponential(audio_prefs.exponential_volume);
+            let _ = audio.set_playback_speed(audio_prefs.playback_speed);
+            let _ = audio.set_crossfade_ms(audio_prefs.crossfade_ms);
             if let Some(ref dev) = device_id {
                 let _ = audio.select_output_device(Some(dev));
             }
 
-            // Attach Windows SMTC to the main window HWND
+            // Attach Windows SMTC and Taskbar thumbnail buttons to the main window HWND
             let (smtc_tx, smtc_rx) = mpsc::channel::<MediaControlAction>();
-            let smtc: Arc<dyn MediaSessionBridge> =
+            let (smtc, taskbar): (Arc<dyn MediaSessionBridge>, Arc<WindowsTaskbarBridge>) =
                 if let Some(win) = app.get_webview_window("main") {
+                    if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
+                        let _ = win.set_icon(icon);
+                    }
                     if let Ok(handle) = win.window_handle() {
                         match handle.as_raw() {
                             RawWindowHandle::Win32(h) => {
-                                let tx = smtc_tx.clone();
-                                Arc::new(WindowsSmtcBridge::attach(
-                                    h.hwnd.get() as isize,
+                                let hwnd_val = h.hwnd.get() as isize;
+                                let tx1 = smtc_tx.clone();
+                                let smtc_bridge = Arc::new(WindowsSmtcBridge::attach(
+                                    hwnd_val,
                                     move |action| {
-                                        let _ = tx.send(action);
+                                        let _ = tx1.send(action);
                                     },
-                                ))
+                                ));
+                                let tx2 = smtc_tx.clone();
+                                let tb_bridge = Arc::new(WindowsTaskbarBridge::attach(
+                                    hwnd_val,
+                                    move |action| {
+                                        let _ = tx2.send(action);
+                                    },
+                                ));
+                                (smtc_bridge, tb_bridge)
                             }
-                            _ => Arc::new(WindowsSmtcBridge::default()),
+                            _ => (
+                                Arc::new(WindowsSmtcBridge::default()),
+                                Arc::new(WindowsTaskbarBridge::default()),
+                            ),
                         }
                     } else {
-                        Arc::new(WindowsSmtcBridge::default())
+                        (
+                            Arc::new(WindowsSmtcBridge::default()),
+                            Arc::new(WindowsTaskbarBridge::default()),
+                        )
                     }
                 } else {
-                    Arc::new(WindowsSmtcBridge::default())
+                    (
+                        Arc::new(WindowsSmtcBridge::default()),
+                        Arc::new(WindowsTaskbarBridge::default()),
+                    )
                 };
 
             if let Some(ref track) = restored_track {
@@ -2285,7 +3047,10 @@ pub fn run() {
             let explicit_stop = Arc::new(AtomicBool::new(false));
             let last_recorded_track_id = Arc::new(AtomicI64::new(-1));
             let auto_watch_folders = Arc::new(AtomicBool::new(auto_watch));
+            let auto_mix_enabled = Arc::new(AtomicBool::new(audio_prefs.auto_mix_enabled));
             let (watch_tx, watch_rx) = mpsc::channel::<WatcherControl>();
+            let ignored_watch_paths = Arc::new(Mutex::new(HashMap::new()));
+            let pending_tag_writes = Arc::new(Mutex::new(Vec::new()));
             let cold_open_files: Vec<String> = std::env::args().skip(1).collect();
             let pending_open_files = Arc::new(Mutex::new(cold_open_files));
             let mb_rate_gate = Arc::new(tokio::sync::Mutex::new(None));
@@ -2296,16 +3061,22 @@ pub fn run() {
                 cover_dir: cover_dir.clone(),
                 lyrics_dir: lyrics_dir.clone(),
                 scanning: Arc::new(AtomicBool::new(false)),
+                analyzing_loudness: Arc::new(AtomicBool::new(false)),
                 audio: Arc::clone(&audio),
                 smtc: Arc::clone(&smtc),
+                taskbar: Arc::clone(&taskbar),
                 queue: Arc::clone(&queue_arc),
                 current_track: Arc::clone(&current_track),
                 replaygain_mode: Arc::clone(&rg_mode_arc),
+                selected_device_id: Arc::new(Mutex::new(device_id)),
+                auto_mix_enabled: Arc::clone(&auto_mix_enabled),
                 restored_position_ms: Arc::clone(&restored_position_ms),
                 explicit_stop: Arc::clone(&explicit_stop),
                 last_recorded_track_id: Arc::clone(&last_recorded_track_id),
                 auto_watch_folders: Arc::clone(&auto_watch_folders),
                 watch_tx,
+                ignored_watch_paths: Arc::clone(&ignored_watch_paths),
+                pending_tag_writes: Arc::clone(&pending_tag_writes),
                 pending_open_files,
                 mb_rate_gate,
             };
@@ -2313,6 +3084,7 @@ pub fn run() {
 
             // Debounced background folder watcher
             let watcher_app = app.handle().clone();
+            let watcher_ignored = Arc::clone(&ignored_watch_paths);
             std::thread::Builder::new()
                 .name("tonedeaf-folder-watcher".into())
                 .spawn(move || {
@@ -2377,7 +3149,10 @@ pub fn run() {
 
                         match fs_rx.recv_timeout(Duration::from_millis(500)) {
                             Ok(Ok(ev)) => {
-                                if enabled && is_watch_relevant_event(&ev) {
+                                if enabled
+                                    && is_watch_relevant_event(&ev)
+                                    && !is_event_fully_ignored(&watcher_ignored, &ev)
+                                {
                                     pending_deadline = Some(Instant::now() + Duration::from_secs(2));
                                 }
                             }
@@ -2395,7 +3170,7 @@ pub fn run() {
                     }
                 })?;
 
-            // Handle hardware media keys / SMTC button presses off the WinRT callback thread
+            // Handle hardware media keys / SMTC / Taskbar button presses off the WinRT/UI callback thread
             let smtc_app = app.handle().clone();
             std::thread::Builder::new()
                 .name("tonedeaf-smtc-actions".into())
@@ -2405,6 +3180,13 @@ pub fn run() {
                         let _ = match action {
                             MediaControlAction::Play => do_resume(&smtc_app, &st),
                             MediaControlAction::Pause => do_pause(&smtc_app, &st),
+                            MediaControlAction::TogglePlayPause => {
+                                if st.audio.state().status == PlaybackStatus::Playing {
+                                    do_pause(&smtc_app, &st)
+                                } else {
+                                    do_resume(&smtc_app, &st)
+                                }
+                            }
                             MediaControlAction::Next => do_next(&smtc_app, &st),
                             MediaControlAction::Previous => do_prev(&smtc_app, &st),
                             MediaControlAction::Stop => do_stop(&smtc_app, &st),
@@ -2415,14 +3197,19 @@ pub fn run() {
             // Playback event loop: 5 Hz position, natural EOF auto-advance, play history, periodic persistence
             let playback_handle = app.handle().clone();
             let smtc_loop = Arc::clone(&smtc);
+            let taskbar_loop = Arc::clone(&taskbar);
             let cover_dir_loop = cover_dir.clone();
             let rg_mode_loop = Arc::clone(&rg_mode_arc);
+            let auto_mix_loop = Arc::clone(&auto_mix_enabled);
+            let pending_loop = Arc::clone(&pending_tag_writes);
+            let ignored_loop = Arc::clone(&ignored_watch_paths);
             std::thread::Builder::new()
                 .name("tonedeaf-playback-events".into())
                 .spawn(move || {
                     let mut last_status = PlaybackStatus::Stopped;
                     let mut last_gapless_count = audio.gapless_transition_count();
                     let mut ticks_since_persist = 0u32;
+                    let mut ticks_since_taskbar = 0u32;
 
                     loop {
                         std::thread::sleep(Duration::from_millis(200));
@@ -2444,6 +3231,21 @@ pub fn run() {
                                 persist_queue(&db_arc, &queue_arc);
                                 emit_queue(&playback_handle, &queue_arc);
                                 sync_next_gapless_uri(audio.as_ref(), &queue_arc, &rg_mode_loop);
+                                maybe_extend_auto_mix_inner(
+                                    &playback_handle,
+                                    &db_arc,
+                                    &queue_arc,
+                                    audio.as_ref(),
+                                    &rg_mode_loop,
+                                    &auto_mix_loop,
+                                );
+                                flush_pending_tag_writes_inner(
+                                    &db_arc,
+                                    &pending_loop,
+                                    &ignored_loop,
+                                    audio.as_ref(),
+                                    false,
+                                );
                                 let payload = build_playback_payload(
                                     audio.as_ref(),
                                     &current_track,
@@ -2455,6 +3257,14 @@ pub fn run() {
                                     &next_track,
                                     payload.duration_ms,
                                     payload.position_ms,
+                                    payload.status,
+                                );
+                                taskbar_loop.set_status(payload.status);
+                                taskbar_loop.set_progress(payload.position_ms, payload.duration_ms);
+                                sync_window_taskbar_title(
+                                    &playback_handle,
+                                    taskbar_loop.as_ref(),
+                                    Some(&next_track),
                                     payload.status,
                                 );
                                 let _ = playback_handle.emit("playback:state", payload);
@@ -2480,6 +3290,7 @@ pub fn run() {
                                     &playback_handle,
                                     audio.as_ref(),
                                     smtc_loop.as_ref(),
+                                    taskbar_loop.as_ref(),
                                     &cover_dir_loop,
                                     &current_track,
                                     &rg_mode_loop,
@@ -2499,6 +3310,13 @@ pub fn run() {
                                     let _ = save_playback_position(&conn, 0);
                                 }
                                 let _ = smtc_loop.set_playback_status(PlaybackStatus::Stopped);
+                                taskbar_loop.set_status(PlaybackStatus::Stopped);
+                                sync_window_taskbar_title(
+                                    &playback_handle,
+                                    taskbar_loop.as_ref(),
+                                    None,
+                                    PlaybackStatus::Stopped,
+                                );
                             }
                         }
 
@@ -2510,6 +3328,13 @@ pub fn run() {
                                 &restored_position_ms,
                             );
                             let _ = smtc_loop.set_playback_status(payload.status);
+                            taskbar_loop.set_status(payload.status);
+                            sync_window_taskbar_title(
+                                &playback_handle,
+                                taskbar_loop.as_ref(),
+                                payload.track.as_ref(),
+                                payload.status,
+                            );
                             let _ = playback_handle.emit("playback:state", payload);
                         } else if snap.status == PlaybackStatus::Playing {
                             let duration_ms = if snap.duration_ms > 0 {
@@ -2528,6 +3353,12 @@ pub fn run() {
                                     duration_ms,
                                 },
                             );
+
+                            ticks_since_taskbar += 1;
+                            if ticks_since_taskbar >= 5 {
+                                ticks_since_taskbar = 0;
+                                taskbar_loop.set_progress(snap.position_ms, duration_ms);
+                            }
 
                             if snap.position_ms >= 3000
                                 || (duration_ms > 0 && duration_ms < 4000 && snap.position_ms >= 1000)
@@ -2578,7 +3409,15 @@ pub fn run() {
                     let _ = save_playback_position(&conn, pos);
                 }
                 let _ = state.smtc.set_playback_status(PlaybackStatus::Stopped);
+                state.taskbar.set_status(PlaybackStatus::Stopped);
                 let _ = state.audio.stop();
+                flush_pending_tag_writes_inner(
+                    &state.db,
+                    &state.pending_tag_writes,
+                    &state.ignored_watch_paths,
+                    state.audio.as_ref(),
+                    true,
+                );
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -2593,6 +3432,10 @@ pub fn run() {
             cmd_add_folder,
             cmd_remove_folder,
             cmd_start_scan,
+            cmd_list_unparsable_files,
+            cmd_dismiss_unparsable_file,
+            cmd_retry_unparsable_files,
+            cmd_reveal_in_explorer,
             cmd_get_albums,
             cmd_get_album_detail,
             cmd_get_artists,
@@ -2601,6 +3444,7 @@ pub fn run() {
             cmd_get_home_feed,
             cmd_get_lyrics,
             cmd_fetch_online_lyrics,
+            cmd_set_lyrics_offset,
             cmd_update_track_metadata,
             cmd_update_album_metadata,
             cmd_search_musicbrainz,
@@ -2609,6 +3453,7 @@ pub fn run() {
             cmd_toggle_favourite,
             cmd_search_library,
             cmd_get_history,
+            cmd_get_listening_stats,
             cmd_list_playlists,
             cmd_create_playlist,
             cmd_rename_playlist,
@@ -2617,6 +3462,8 @@ pub fn run() {
             cmd_add_tracks_to_playlist,
             cmd_remove_playlist_track,
             cmd_move_playlist_track,
+            cmd_export_playlist_m3u8,
+            cmd_import_playlist_m3u8,
             cmd_player_get_state,
             cmd_player_play_track,
             cmd_player_play_tracks,
@@ -2633,8 +3480,14 @@ pub fn run() {
             cmd_player_set_repeat,
             cmd_player_get_eq,
             cmd_player_set_eq,
+            cmd_player_save_eq_preset,
+            cmd_player_delete_eq_preset,
+            cmd_player_get_audio_prefs,
+            cmd_player_set_audio_prefs,
+            cmd_player_set_playback_speed,
             cmd_player_get_replaygain_mode,
             cmd_player_set_replaygain_mode,
+            cmd_analyze_library_loudness,
             cmd_queue_get,
             cmd_queue_play_next,
             cmd_queue_add,

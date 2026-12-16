@@ -12,6 +12,8 @@ interface SliderProps {
   ariaLabel?: string;
   className?: string;
   alwaysShowThumb?: boolean;
+  trackColor?: string;
+  fillColor?: string;
 }
 
 export function Slider({
@@ -26,6 +28,8 @@ export function Slider({
   ariaLabel,
   className = "",
   alwaysShowThumb = false,
+  trackColor = "var(--border-subtle)",
+  fillColor = "var(--accent)",
 }: SliderProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -160,13 +164,13 @@ export function Slider({
     >
       <div
         className="relative h-1 w-full overflow-hidden rounded-full transition-[height] group-hover:h-1.5"
-        style={{ backgroundColor: "var(--border-subtle)" }}
+        style={{ backgroundColor: trackColor }}
       >
         <div
           className="h-full rounded-full"
           style={{
             width: `${pct}%`,
-            backgroundColor: "var(--accent)",
+            backgroundColor: fillColor,
           }}
         />
       </div>
@@ -178,8 +182,8 @@ export function Slider({
         }`}
         style={{
           left: `${pct}%`,
-          backgroundColor: "var(--accent)",
-          border: "2px solid var(--bg-surface)",
+          backgroundColor: fillColor,
+          border: "2px solid rgba(15, 23, 42, 0.35)",
         }}
       />
     </div>

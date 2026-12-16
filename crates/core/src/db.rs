@@ -111,6 +111,37 @@ pub struct LibraryStats {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnparsableFile {
+    pub id: i64,
+    pub path: String,
+    pub reason: String,
+    pub detected_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyPlayCount {
+    pub date: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistPlayStat {
+    pub artist_id: i64,
+    pub name: String,
+    pub plays: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListeningStats {
+    pub total_plays: i64,
+    pub total_listening_ms: i64,
+    pub daily_counts: Vec<DailyPlayCount>,
+    pub hourly_counts: [i64; 24],
+    pub weekday_counts: [i64; 7],
+    pub top_artists: Vec<ArtistPlayStat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomeFeed {
     pub stats: LibraryStats,
     pub recently_added_albums: Vec<AlbumSummary>,
@@ -235,7 +266,20 @@ pub fn init_schema(conn: &Connection) -> Result<(), CoreError> {
             value TEXT NOT NULL
         );
 
-        PRAGMA user_version = 1;
+        CREATE TABLE IF NOT EXISTS unparsable_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            path TEXT NOT NULL,
+            path_norm TEXT NOT NULL UNIQUE,
+            reason TEXT NOT NULL,
+            detected_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS track_lyrics_prefs (
+            track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+            offset_ms INTEGER NOT NULL DEFAULT 0
+        );
+
+        PRAGMA user_version = 2;
         ",
     )?;
     normalize_existing_album_artists(conn)?;
@@ -930,7 +974,9 @@ pub fn get_or_compute_album_accent(
 
     if let Some(json) = cached_json_opt {
         if let Ok(parsed) = serde_json::from_str::<ArtworkAccent>(&json) {
-            return Ok(Some(parsed));
+            if !parsed.mesh_hexes.is_empty() {
+                return Ok(Some(parsed));
+            }
         }
     }
 
@@ -1030,7 +1076,6 @@ pub fn save_queue_state(conn: &mut Connection, queue: &QueueManager) -> Result<(
     tx.commit()?;
     Ok(())
 }
-
 pub fn load_queue_state(
     conn: &Connection,
 ) -> Result<(QueueManager, u64, f32, Option<String>), CoreError> {
@@ -1091,6 +1136,8 @@ pub fn load_queue_state(
         shuffle_enabled,
         repeat_mode,
         queue_source,
+        play_next_tail: None,
+        mix_start_index: None,
     };
 
     Ok((manager, last_position_ms, volume, output_device_id))
@@ -1388,6 +1435,213 @@ pub fn move_playlist_track(
     }
     tx.commit()?;
     Ok(())
+}
+
+pub fn list_unparsable_files(conn: &Connection) -> Result<Vec<UnparsableFile>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, path, reason, detected_at FROM unparsable_files ORDER BY detected_at DESC, id DESC",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(UnparsableFile {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                reason: r.get(2)?,
+                detected_at: r.get(3)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn upsert_unparsable_file(conn: &Connection, path: &str, reason: &str) -> Result<(), CoreError> {
+    let path_norm = normalize_path(path);
+    let now = now_unix_secs();
+    conn.execute(
+        "INSERT INTO unparsable_files (path, path_norm, reason, detected_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(path_norm) DO UPDATE SET path = excluded.path, reason = excluded.reason, detected_at = excluded.detected_at",
+        params![path, path_norm, reason, now],
+    )?;
+    Ok(())
+}
+
+pub fn clear_unparsable_path(conn: &Connection, path_norm: &str) -> Result<(), CoreError> {
+    conn.execute("DELETE FROM unparsable_files WHERE path_norm = ?1", [path_norm])?;
+    Ok(())
+}
+
+pub fn dismiss_unparsable_file(conn: &Connection, id: i64) -> Result<(), CoreError> {
+    conn.execute("DELETE FROM unparsable_files WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+pub fn get_lyrics_offset_ms(conn: &Connection, track_id: i64) -> Result<i64, CoreError> {
+    let offset = conn
+        .query_row(
+            "SELECT offset_ms FROM track_lyrics_prefs WHERE track_id = ?1",
+            [track_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    Ok(offset)
+}
+
+pub fn set_lyrics_offset_ms(
+    conn: &Connection,
+    track_id: i64,
+    offset_ms: i64,
+) -> Result<i64, CoreError> {
+    let clamped = offset_ms.clamp(-10_000, 10_000);
+    conn.execute(
+        "INSERT INTO track_lyrics_prefs (track_id, offset_ms) VALUES (?1, ?2)
+         ON CONFLICT(track_id) DO UPDATE SET offset_ms = excluded.offset_ms",
+        params![track_id, clamped],
+    )?;
+    Ok(clamped)
+}
+
+pub fn list_tracks_missing_replaygain(conn: &Connection) -> Result<Vec<(i64, String)>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, path FROM tracks WHERE is_missing = 0 AND replaygain_track_db IS NULL ORDER BY id ASC",
+    )?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn update_track_replaygain(
+    conn: &Connection,
+    track_id: i64,
+    gain_db: f64,
+    peak: f64,
+) -> Result<(), CoreError> {
+    conn.execute(
+        "UPDATE tracks SET replaygain_track_db = ?1, replaygain_track_peak = ?2 WHERE id = ?3",
+        params![gain_db, peak, track_id],
+    )?;
+    Ok(())
+}
+
+pub fn get_random_tracks_excluding(
+    conn: &Connection,
+    exclude_ids: &[i64],
+    limit: usize,
+) -> Result<Vec<LibraryTrack>, CoreError> {
+    let fetch_cap = (limit + exclude_ids.len()).max(limit * 2) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.album_id, t.artist_id, t.path, t.title, ar.name, al.title,
+                t.genre, t.codec, t.bitrate_kbps, t.sample_rate, t.channels,
+                t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
+                t.play_count, t.is_favourite,
+                t.replaygain_track_db, t.replaygain_track_peak,
+                t.replaygain_album_db, t.replaygain_album_peak
+         FROM tracks t
+         JOIN artists ar ON ar.id = t.artist_id
+         JOIN albums al ON al.id = t.album_id
+         WHERE t.is_missing = 0
+         ORDER BY RANDOM()
+         LIMIT ?1",
+    )?;
+    let all: Vec<LibraryTrack> = stmt
+        .query_map([fetch_cap], map_track_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let excluded: std::collections::HashSet<i64> = exclude_ids.iter().copied().collect();
+    let mut out: Vec<LibraryTrack> = all
+        .iter()
+        .filter(|t| !excluded.contains(&t.id))
+        .take(limit)
+        .cloned()
+        .collect();
+    if out.is_empty() && !all.is_empty() {
+        out = all.into_iter().take(limit).collect();
+    }
+    Ok(out)
+}
+
+pub fn get_listening_stats(conn: &Connection) -> Result<ListeningStats, CoreError> {
+    let (total_plays, total_listening_ms) = conn.query_row(
+        "SELECT COUNT(h.id), COALESCE(SUM(t.duration_ms), 0)
+         FROM play_history h
+         JOIN tracks t ON t.id = h.track_id",
+        [],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    )?;
+
+    let cutoff = now_unix_secs() - (84 * 86_400);
+    let mut daily_stmt = conn.prepare(
+        "SELECT date(played_at, 'unixepoch', 'localtime') AS d, COUNT(*)
+         FROM play_history
+         WHERE played_at >= ?1
+         GROUP BY d
+         ORDER BY d ASC",
+    )?;
+    let daily_counts = daily_stmt
+        .query_map([cutoff], |r| {
+            Ok(DailyPlayCount {
+                date: r.get(0)?,
+                count: r.get(1)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut hourly_counts = [0i64; 24];
+    let mut hour_stmt = conn.prepare(
+        "SELECT CAST(strftime('%H', played_at, 'unixepoch', 'localtime') AS INTEGER) AS hr, COUNT(*)
+         FROM play_history
+         GROUP BY hr",
+    )?;
+    for row in hour_stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        let (hr, cnt) = row?;
+        if (0..24).contains(&hr) {
+            hourly_counts[hr as usize] = cnt;
+        }
+    }
+
+    let mut weekday_counts = [0i64; 7];
+    let mut wd_stmt = conn.prepare(
+        "SELECT CAST(strftime('%w', played_at, 'unixepoch', 'localtime') AS INTEGER) AS wd, COUNT(*)
+         FROM play_history
+         GROUP BY wd",
+    )?;
+    for row in wd_stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        let (wd, cnt) = row?;
+        if (0..7).contains(&wd) {
+            weekday_counts[wd as usize] = cnt;
+        }
+    }
+
+    let mut artist_stmt = conn.prepare(
+        "SELECT ar.id, ar.name, COUNT(h.id) AS plays
+         FROM play_history h
+         JOIN tracks t ON t.id = h.track_id
+         JOIN albums al ON al.id = t.album_id
+         JOIN artists ar ON ar.id = al.artist_id
+         GROUP BY ar.id
+         ORDER BY plays DESC, ar.name_norm ASC
+         LIMIT 5",
+    )?;
+    let top_artists = artist_stmt
+        .query_map([], |r| {
+            Ok(ArtistPlayStat {
+                artist_id: r.get(0)?,
+                name: r.get(1)?,
+                plays: r.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(ListeningStats {
+        total_plays,
+        total_listening_ms,
+        daily_counts,
+        hourly_counts,
+        weekday_counts,
+        top_artists,
+    })
 }
 
 #[cfg(test)]
