@@ -4866,7 +4866,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tonedeaf"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "notify",
  "raw-window-handle",
@@ -4886,7 +4886,7 @@ dependencies = [
 
 [[package]]
 name = "tonedeaf-audio-rust"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "cpal",
  "opus-decoder",
@@ -4898,7 +4898,7 @@ dependencies = [
 
 [[package]]
 name = "tonedeaf-core"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "cssparser 0.35.0",
  "image",
@@ -4913,7 +4913,7 @@ dependencies = [
 
 [[package]]
 name = "tonedeaf-platform-windows"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "image",
  "tonedeaf-core",
