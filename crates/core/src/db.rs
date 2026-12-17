@@ -178,7 +178,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), CoreError> {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             name_norm TEXT NOT NULL UNIQUE,
-            sort_name TEXT NOT NULL
+            sort_name TEXT NOT NULL,
+            cover_hash TEXT
         );
 
         CREATE TABLE IF NOT EXISTS albums (
@@ -302,10 +303,22 @@ pub fn init_schema(conn: &Connection) -> Result<(), CoreError> {
             played_at INTEGER NOT NULL
         );
 
-        PRAGMA user_version = 3;
+        PRAGMA user_version = 4;
         ",
     )?;
+    ensure_artists_cover_hash_column(conn)?;
     normalize_existing_album_artists(conn)?;
+    Ok(())
+}
+
+fn ensure_artists_cover_hash_column(conn: &Connection) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(artists)")?;
+    let cols = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !cols.iter().any(|c| c == "cover_hash") {
+        conn.execute("ALTER TABLE artists ADD COLUMN cover_hash TEXT", [])?;
+    }
     Ok(())
 }
 
@@ -565,7 +578,7 @@ pub fn get_artists(
         "SELECT ar.id, ar.name,
                 COUNT(DISTINCT al.id) AS album_count,
                 COUNT(t.id) AS track_count,
-                MAX(al.cover_hash) AS cover_hash
+                COALESCE(ar.cover_hash, MAX(al.cover_hash)) AS cover_hash
          FROM artists ar
          JOIN albums al ON al.artist_id = ar.id
          JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0
@@ -594,7 +607,7 @@ pub fn get_artist_detail(
             "SELECT ar.id, ar.name,
                     COUNT(DISTINCT al.id) AS album_count,
                     COUNT(t.id) AS track_count,
-                    MAX(al.cover_hash) AS cover_hash
+                    COALESCE(ar.cover_hash, MAX(al.cover_hash)) AS cover_hash
              FROM artists ar
              LEFT JOIN albums al ON al.artist_id = ar.id
              LEFT JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0
@@ -950,7 +963,7 @@ pub fn search_library(
          SELECT ar.id, ar.name,
                 COUNT(DISTINCT t.album_id) AS album_count,
                 COUNT(DISTINCT t.id) AS track_count,
-                MAX(al.cover_hash) AS cover_hash
+                COALESCE(ar.cover_hash, MAX(al.cover_hash)) AS cover_hash
          FROM matched f
          JOIN tracks t ON t.id = f.rowid AND t.is_missing = 0
          JOIN albums al ON al.id = t.album_id
@@ -2061,6 +2074,174 @@ mod tests {
 
         let stats = get_listening_stats(&conn).unwrap();
         assert_eq!(stats.total_plays, 0);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    fn write_solid_jpg(path: &std::path::Path, rgb: [u8; 3]) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(8, 8, image::Rgb(rgb));
+        img.save(path).unwrap();
+        std::fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn artist_folder_cover_overrides_album_cover_and_updates_incrementally() {
+        // 1. Legacy DB migration adds artists.cover_hash if missing.
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE artists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    name_norm TEXT NOT NULL UNIQUE,
+                    sort_name TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+        init_schema(&legacy).unwrap();
+        let mut col_stmt = legacy.prepare("PRAGMA table_info(artists)").unwrap();
+        let cols: Vec<String> = col_stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(cols.iter().any(|c| c == "cover_hash"));
+
+        // 2. Real folder layout with artist-level cover.jpg vs album-level cover.jpg.
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tonedeaf_artist_pfp_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let rh_dir = temp_dir.join("Radiohead");
+        let rh_album_dir = rh_dir.join("OK Computer");
+        let feast_dir = temp_dir.join("Feast");
+        let feast_album_dir = feast_dir.join("Singles");
+        let nopfp_dir = temp_dir.join("NoPfp");
+        let nopfp_album_dir = nopfp_dir.join("Album");
+        std::fs::create_dir_all(&rh_album_dir).unwrap();
+        std::fs::create_dir_all(&feast_album_dir).unwrap();
+        std::fs::create_dir_all(&nopfp_album_dir).unwrap();
+
+        let bytes_a = write_solid_jpg(&rh_dir.join("cover.jpg"), [210, 30, 30]);
+        let bytes_b = write_solid_jpg(&rh_album_dir.join("cover.jpg"), [30, 210, 30]);
+        let bytes_c = write_solid_jpg(&feast_dir.join("cover.jpg"), [30, 30, 210]);
+        let bytes_d = write_solid_jpg(&nopfp_album_dir.join("cover.jpg"), [210, 210, 30]);
+
+        let t1 = rh_album_dir.join("01.mp3");
+        let t2 = feast_album_dir.join("02.mp3");
+        let t3 = nopfp_album_dir.join("03.mp3");
+        std::fs::write(&t1, b"dummy-rh-track").unwrap();
+        std::fs::write(&t2, b"dummy-feast-track").unwrap();
+        std::fs::write(&t3, b"dummy-nopfp-track").unwrap();
+
+        let db_path = temp_dir.join("library.db");
+        let cover_dir = temp_dir.join("covers");
+        let mut conn = open_database(&db_path).unwrap();
+        add_folder(&conn, temp_dir.to_str().unwrap()).unwrap();
+
+        let hash_a = crate::library::ensure_cover_cached(&bytes_a, &cover_dir).unwrap();
+        let hash_b = crate::library::ensure_cover_cached(&bytes_b, &cover_dir).unwrap();
+        let hash_c = crate::library::ensure_cover_cached(&bytes_c, &cover_dir).unwrap();
+        let hash_d = crate::library::ensure_cover_cached(&bytes_d, &cover_dir).unwrap();
+
+        let scanner = FakeScanner {
+            files: Mutex::new(vec![
+                t1.to_string_lossy().into_owned(),
+                t2.to_string_lossy().into_owned(),
+                t3.to_string_lossy().into_owned(),
+            ]),
+        };
+
+        let s1 = scan_library(&mut conn, &scanner, &cover_dir, |_| {}).unwrap();
+        assert_eq!(s1.added, 3);
+
+        // Assign distinct artists matching D:\Music\<Artist> folders (including ".Feast" -> "Feast").
+        let rh_id = crate::library::ensure_artist(&conn, "Radiohead").unwrap();
+        let feast_id = crate::library::ensure_artist(&conn, ".Feast").unwrap();
+        let nopfp_id = crate::library::ensure_artist(&conn, "NoPfp").unwrap();
+        conn.execute(
+            "UPDATE albums SET artist_id = ?1 WHERE title_norm = 'ok computer'",
+            [rh_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE albums SET artist_id = ?1 WHERE title_norm = 'singles'",
+            [feast_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE albums SET artist_id = ?1 WHERE title_norm = 'album'",
+            [nopfp_id],
+        )
+        .unwrap();
+        conn.execute("UPDATE tracks SET artist_id = ?1 WHERE title = '01'", [rh_id])
+            .unwrap();
+        conn.execute("UPDATE tracks SET artist_id = ?1 WHERE title = '02'", [feast_id])
+            .unwrap();
+        conn.execute("UPDATE tracks SET artist_id = ?1 WHERE title = '03'", [nopfp_id])
+            .unwrap();
+
+        // 3. Re-scan with all tracks Unchanged: artist PFPs must still populate.
+        let s2 = scan_library(&mut conn, &scanner, &cover_dir, |_| {}).unwrap();
+        assert_eq!(s2.unchanged, 3);
+
+        let artists = get_artists(&conn, 0, 50).unwrap();
+        let find_artist = |id: i64| artists.iter().find(|a| a.id == id).unwrap().clone();
+        assert_eq!(find_artist(rh_id).cover_hash.as_deref(), Some(hash_a.as_str()));
+        assert_ne!(find_artist(rh_id).cover_hash.as_deref(), Some(hash_b.as_str()));
+        assert_eq!(find_artist(feast_id).cover_hash.as_deref(), Some(hash_c.as_str()));
+        assert_eq!(find_artist(nopfp_id).cover_hash.as_deref(), Some(hash_d.as_str()));
+
+        let rh_detail = get_artist_detail(&conn, rh_id).unwrap().unwrap();
+        assert_eq!(rh_detail.artist.cover_hash.as_deref(), Some(hash_a.as_str()));
+        assert_eq!(rh_detail.albums[0].cover_hash.as_deref(), Some(hash_b.as_str()));
+
+        let search = search_library(&conn, "01", 10).unwrap();
+        assert_eq!(search.artists.len(), 1);
+        assert_eq!(search.artists[0].cover_hash.as_deref(), Some(hash_a.as_str()));
+
+        // 4. Adding NoPfp/cover.jpg updates PFP on incremental scan.
+        let nopfp_cover = nopfp_dir.join("cover.jpg");
+        let bytes_e = write_solid_jpg(&nopfp_cover, [200, 30, 200]);
+        let hash_e = crate::library::ensure_cover_cached(&bytes_e, &cover_dir).unwrap();
+        let s3 = scan_library(&mut conn, &scanner, &cover_dir, |_| {}).unwrap();
+        assert_eq!(s3.unchanged, 3);
+        let artists_after_add = get_artists(&conn, 0, 50).unwrap();
+        assert_eq!(
+            artists_after_add
+                .iter()
+                .find(|a| a.id == nopfp_id)
+                .unwrap()
+                .cover_hash
+                .as_deref(),
+            Some(hash_e.as_str())
+        );
+
+        // 5. Deleting NoPfp/cover.jpg clears artists.cover_hash and falls back to album cover.
+        std::fs::remove_file(&nopfp_cover).unwrap();
+        scan_library(&mut conn, &scanner, &cover_dir, |_| {}).unwrap();
+        let stored_hash: Option<String> = conn
+            .query_row(
+                "SELECT cover_hash FROM artists WHERE id = ?1",
+                [nopfp_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(stored_hash.is_none());
+        let artists_after_del = get_artists(&conn, 0, 50).unwrap();
+        assert_eq!(
+            artists_after_del
+                .iter()
+                .find(|a| a.id == nopfp_id)
+                .unwrap()
+                .cover_hash
+                .as_deref(),
+            Some(hash_d.as_str())
+        );
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&temp_dir);

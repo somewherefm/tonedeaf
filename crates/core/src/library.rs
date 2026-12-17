@@ -136,17 +136,8 @@ fn fallback_metadata(path: &Path) -> ExtractedTrack {
     }
 }
 
-fn find_folder_cover_bytes(dir: &Path) -> Option<Vec<u8>> {
-    for name in [
-        "cover.jpg",
-        "cover.jpeg",
-        "cover.png",
-        "cover.webp",
-        "folder.jpg",
-        "folder.jpeg",
-        "folder.png",
-        "front.jpg",
-    ] {
+fn read_first_existing_image(dir: &Path, candidates: &[&str]) -> Option<Vec<u8>> {
+    for name in candidates {
         let candidate = dir.join(name);
         if candidate.is_file() {
             if let Ok(bytes) = fs::read(&candidate) {
@@ -157,6 +148,96 @@ fn find_folder_cover_bytes(dir: &Path) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+fn find_folder_cover_bytes(dir: &Path) -> Option<Vec<u8>> {
+    read_first_existing_image(
+        dir,
+        &[
+            "cover.jpg",
+            "cover.jpeg",
+            "cover.png",
+            "cover.webp",
+            "folder.jpg",
+            "folder.jpeg",
+            "folder.png",
+            "front.jpg",
+        ],
+    )
+}
+
+fn find_artist_cover_bytes(dir: &Path) -> Option<Vec<u8>> {
+    read_first_existing_image(
+        dir,
+        &[
+            "cover.jpg",
+            "cover.jpeg",
+            "cover.png",
+            "cover.webp",
+            "artist.jpg",
+            "artist.jpeg",
+            "artist.png",
+            "artist.webp",
+            "folder.jpg",
+            "folder.jpeg",
+            "folder.png",
+        ],
+    )
+}
+
+fn normalize_loose_name(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn strip_extended_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn components_match(a: &std::path::Component<'_>, b: &std::path::Component<'_>) -> bool {
+    #[cfg(windows)]
+    {
+        a.as_os_str().to_string_lossy().to_lowercase()
+            == b.as_os_str().to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+fn relative_components_under(root: &Path, path: &Path) -> Option<Vec<std::ffi::OsString>> {
+    let clean_root = strip_extended_prefix(root);
+    let clean_path = strip_extended_prefix(path);
+    let root_comps: Vec<_> = clean_root.components().collect();
+    let path_comps: Vec<_> = clean_path.components().collect();
+    if path_comps.len() <= root_comps.len() {
+        return None;
+    }
+    for (rc, pc) in root_comps.iter().zip(path_comps.iter()) {
+        if !components_match(rc, pc) {
+            return None;
+        }
+    }
+    let mut rest = Vec::with_capacity(path_comps.len() - root_comps.len());
+    for comp in &path_comps[root_comps.len()..] {
+        if let std::path::Component::Normal(seg) = comp {
+            rest.push(seg.to_os_string());
+        }
+    }
+    if rest.is_empty() {
+        None
+    } else {
+        Some(rest)
+    }
 }
 
 fn find_folder_cover(audio_path: &Path) -> Option<Vec<u8>> {
@@ -1310,6 +1391,8 @@ where
             }
         }
 
+        refresh_artist_covers(&tx, &folders, &cover_ctx)?;
+
         for (folder_id, _) in &folders {
             let mut stmt =
                 tx.prepare_cached("UPDATE music_folders SET last_scanned_at = ?1 WHERE id = ?2")?;
@@ -1321,4 +1404,172 @@ where
     })?;
 
     Ok(summary)
+}
+
+fn push_candidate_dir(
+    candidates: &mut HashMap<i64, Vec<PathBuf>>,
+    artist_id: i64,
+    dir: PathBuf,
+) {
+    let entry = candidates.entry(artist_id).or_default();
+    if !entry.contains(&dir) {
+        entry.push(dir);
+    }
+}
+
+fn match_artist_dir_name(
+    dir_name: &str,
+    exact_name_to_artist: &HashMap<String, i64>,
+    loose_name_to_artists: &HashMap<String, Vec<i64>>,
+    allow_leading_dot_loose: bool,
+) -> Option<i64> {
+    let exact = normalize_key(dir_name);
+    if let Some(&id) = exact_name_to_artist.get(&exact) {
+        return Some(id);
+    }
+    if !allow_leading_dot_loose && dir_name.starts_with('.') {
+        return None;
+    }
+    let loose = normalize_loose_name(dir_name);
+    if loose.is_empty() {
+        return None;
+    }
+    if let Some(ids) = loose_name_to_artists.get(&loose) {
+        if ids.len() == 1 {
+            return Some(ids[0]);
+        }
+    }
+    None
+}
+
+fn refresh_artist_covers(
+    tx: &Connection,
+    folders: &[(i64, String)],
+    cover_ctx: &CoverCacheContext,
+) -> Result<(), CoreError> {
+    let artists: Vec<(i64, String, Option<String>)> = {
+        let mut stmt = tx.prepare("SELECT id, name_norm, cover_hash FROM artists")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    if artists.is_empty() {
+        return Ok(());
+    }
+
+    let mut exact_name_to_artist: HashMap<String, i64> = HashMap::with_capacity(artists.len());
+    let mut loose_name_to_artists: HashMap<String, Vec<i64>> = HashMap::with_capacity(artists.len());
+    for (id, name_norm, _) in &artists {
+        exact_name_to_artist.insert(name_norm.clone(), *id);
+        let loose = normalize_loose_name(name_norm);
+        if !loose.is_empty() {
+            loose_name_to_artists.entry(loose).or_default().push(*id);
+        }
+    }
+
+    let mut candidates: HashMap<i64, Vec<PathBuf>> = HashMap::new();
+
+    // Priority 1: Direct subdirectories of each registered music folder matching an artist name.
+    for (_, folder_path) in folders {
+        let root = Path::new(folder_path);
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some(artist_id) = match_artist_dir_name(
+                dir_name,
+                &exact_name_to_artist,
+                &loose_name_to_artists,
+                false,
+            ) {
+                push_candidate_dir(&mut candidates, artist_id, path);
+            }
+        }
+    }
+
+    // Priority 2: Single-owner top-level artist directories inferred from track paths.
+    let folder_roots: HashMap<i64, PathBuf> = folders
+        .iter()
+        .map(|(id, p)| (*id, PathBuf::from(p)))
+        .collect();
+    let mut deep_top_dir_owners: HashMap<PathBuf, HashSet<i64>> = HashMap::new();
+
+    {
+        let mut stmt = tx.prepare(
+            "SELECT t.folder_id, t.path, al.artist_id
+             FROM tracks t
+             JOIN albums al ON al.id = t.album_id
+             WHERE t.is_missing = 0",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (folder_id, track_path, album_artist_id) = row?;
+            let Some(root) = folder_roots.get(&folder_id) else {
+                continue;
+            };
+            let track_p = Path::new(&track_path);
+            let Some(rel) = relative_components_under(root, track_p) else {
+                continue;
+            };
+            if rel.len() >= 3 {
+                let top_dir = root.join(&rel[0]);
+                deep_top_dir_owners
+                    .entry(top_dir)
+                    .or_default()
+                    .insert(album_artist_id);
+            }
+            if rel.len() >= 4 {
+                if let Some(album_parent) = track_p.parent().and_then(Path::parent) {
+                    if let Some(dir_name) = album_parent.file_name().and_then(|n| n.to_str()) {
+                        if let Some(matched_id) = match_artist_dir_name(
+                            dir_name,
+                            &exact_name_to_artist,
+                            &loose_name_to_artists,
+                            false,
+                        ) {
+                            push_candidate_dir(
+                                &mut candidates,
+                                matched_id,
+                                album_parent.to_path_buf(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (top_dir, owners) in deep_top_dir_owners {
+        if owners.len() == 1 {
+            if let Some(&sole_artist_id) = owners.iter().next() {
+                push_candidate_dir(&mut candidates, sole_artist_id, top_dir);
+            }
+        }
+    }
+
+    let mut upd_stmt = tx.prepare_cached("UPDATE artists SET cover_hash = ?1 WHERE id = ?2")?;
+    for (artist_id, _name_norm, current_hash) in artists {
+        let new_hash = candidates.get(&artist_id).and_then(|dirs| {
+            dirs.iter().find_map(|dir| {
+                find_artist_cover_bytes(dir).and_then(|bytes| cover_ctx.ensure_cached(&bytes))
+            })
+        });
+        if new_hash != current_hash {
+            upd_stmt.execute(params![new_hash, artist_id])?;
+        }
+    }
+
+    Ok(())
 }

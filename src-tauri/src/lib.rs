@@ -855,7 +855,20 @@ fn is_watch_relevant_event(event: &Event) -> bool {
             is_supported_audio_path(p)
                 || matches!(
                     p.file_name().and_then(|n| n.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
-                    Some("cover.jpg" | "cover.jpeg" | "cover.png" | "cover.webp" | "folder.jpg" | "folder.jpeg" | "folder.png" | "front.jpg")
+                    Some(
+                        "cover.jpg"
+                            | "cover.jpeg"
+                            | "cover.png"
+                            | "cover.webp"
+                            | "artist.jpg"
+                            | "artist.jpeg"
+                            | "artist.png"
+                            | "artist.webp"
+                            | "folder.jpg"
+                            | "folder.jpeg"
+                            | "folder.png"
+                            | "front.jpg",
+                    )
                 )
         }),
         _ => false,
