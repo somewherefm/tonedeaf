@@ -13,6 +13,7 @@ import {
 import { useState } from "react";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
+import { useSkinStore } from "../core/skinStore";
 import { useThemeStore } from "../core/themeStore";
 import type { GridDensity, ReplayGainMode, ThemeMode, ThemePalette } from "../core/types";
 import { CustomSelect, Slider } from "./CustomControls";
@@ -100,6 +101,29 @@ export function SettingsView() {
     setDensity,
     setArtworkAccent,
   } = useThemeStore();
+  const {
+    skins,
+    activeSkinId,
+    activeSchemeId,
+    activeSchemeModes,
+    activeParams,
+    developerMode,
+    pendingImport,
+    warnings: skinWarnings,
+    error: skinError,
+    setActiveSkin,
+    setSkinParam,
+    inspectLocalSkin,
+    confirmImportPendingSkin,
+    cancelPendingImport,
+    removeSkin,
+    openSkinsFolder,
+    setDeveloperMode,
+    clearError: clearSkinError,
+  } = useSkinStore();
+  const activeSkin = skins.find((s) => s.id === activeSkinId) ?? skins[0];
+  const darkOnlyScheme =
+    activeSchemeModes.length === 1 && activeSchemeModes[0] === "dark";
   const {
     folders,
     scanning,
@@ -625,34 +649,58 @@ export function SettingsView() {
                 }}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-sm">Theme Mode</span>
-                  <CustomSelect<ThemeMode>
-                    value={mode}
-                    align="right"
-                    ariaLabel="Theme mode"
-                    className="w-48"
-                    options={[
-                      { value: "system", label: "Follow Windows System" },
-                      { value: "light", label: "Light" },
-                      { value: "dark", label: "Dark" },
-                    ]}
-                    onChange={(val) => setMode(val)}
-                  />
+                  <div>
+                    <span className="text-sm">Theme Mode</span>
+                    {darkOnlyScheme && (
+                      <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                        Dark-only scheme (forced by active skin)
+                      </p>
+                    )}
+                  </div>
+                  <div className={darkOnlyScheme ? "pointer-events-none opacity-50" : ""}>
+                    <CustomSelect<ThemeMode>
+                      value={darkOnlyScheme ? "dark" : mode}
+                      align="right"
+                      ariaLabel="Theme mode"
+                      className="w-48"
+                      options={[
+                        { value: "system", label: "Follow Windows System" },
+                        { value: "light", label: "Light" },
+                        { value: "dark", label: "Dark" },
+                      ]}
+                      onChange={(val) => setMode(val)}
+                    />
+                  </div>
                 </div>
 
                 <div
                   className="flex items-center justify-between border-t pt-3"
                   style={{ borderColor: "var(--border-subtle)" }}
                 >
-                  <span className="text-sm">Colour Palette</span>
-                  <CustomSelect<ThemePalette>
-                    value={palette}
-                    align="right"
-                    ariaLabel="Colour palette"
-                    className="w-48"
-                    options={PALETTES.map((p) => ({ value: p.id, label: p.label }))}
-                    onChange={(val) => setPalette(val)}
-                  />
+                  <div>
+                    <span className="text-sm">Colour Palette</span>
+                    {activeSkin && !activeSkin.builtin && (
+                      <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                        Controlled by active skin scheme
+                      </p>
+                    )}
+                  </div>
+                  <div
+                    className={
+                      activeSkin && !activeSkin.builtin
+                        ? "pointer-events-none opacity-50"
+                        : ""
+                    }
+                  >
+                    <CustomSelect<ThemePalette>
+                      value={palette}
+                      align="right"
+                      ariaLabel="Colour palette"
+                      className="w-48"
+                      options={PALETTES.map((p) => ({ value: p.id, label: p.label }))}
+                      onChange={(val) => setPalette(val)}
+                    />
+                  </div>
                 </div>
 
                 <div
@@ -687,6 +735,202 @@ export function SettingsView() {
                     checked={artworkAccent}
                     onChange={(v) => setArtworkAccent(v)}
                     ariaLabel="Artwork Accent in Now Playing"
+                  />
+                </div>
+              </section>
+
+              <section
+                className="space-y-4 rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h4 className="text-sm font-semibold">Skinpacks</h4>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Switch layout &amp; visual skins or import a local .tdskin archive.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void inspectLocalSkin()}
+                      className="rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
+                      style={{
+                        borderColor: "var(--border-subtle)",
+                        backgroundColor: "var(--bg-canvas)",
+                      }}
+                    >
+                      Import .tdskin...
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void openSkinsFolder()}
+                      className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
+                      style={{
+                        borderColor: "var(--border-subtle)",
+                        backgroundColor: "var(--bg-canvas)",
+                      }}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      Open Skins Folder
+                    </button>
+                  </div>
+                </div>
+
+                {skinError && (
+                  <div
+                    className="flex items-center justify-between rounded-lg border px-3 py-2 text-xs"
+                    style={{
+                      borderColor: "rgba(239, 68, 68, 0.4)",
+                      backgroundColor: "rgba(239, 68, 68, 0.1)",
+                      color: "#ef4444",
+                    }}
+                  >
+                    <span>{skinError}</span>
+                    <button type="button" onClick={clearSkinError} aria-label="Dismiss skin error">
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {skinWarnings.length > 0 && (
+                  <div
+                    className="rounded-lg border px-3 py-2 text-xs"
+                    style={{
+                      borderColor: "rgba(245, 158, 11, 0.4)",
+                      backgroundColor: "rgba(245, 158, 11, 0.1)",
+                    }}
+                  >
+                    {skinWarnings.map((w, idx) => (
+                      <p key={idx}>{w}</p>
+                    ))}
+                  </div>
+                )}
+
+                <div
+                  className="flex items-center justify-between border-t pt-3"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <span className="text-sm">Active Skin</span>
+                  <div className="flex items-center gap-2">
+                    <CustomSelect<string>
+                      value={activeSkinId}
+                      align="right"
+                      ariaLabel="Active Skin"
+                      className="w-56"
+                      options={(skins.length > 0
+                        ? skins
+                        : [{ id: "clean", name: "Clean", version: "1.0.0", builtin: true }]
+                      ).map((s) => ({
+                        value: s.id,
+                        label: s.builtin ? `${s.name} (Built-in)` : `${s.name} v${s.version}`,
+                      }))}
+                      onChange={(val) => void setActiveSkin(val)}
+                    />
+                    {activeSkin && !activeSkin.builtin && (
+                      <button
+                        type="button"
+                        onClick={() => void removeSkin(activeSkin.id)}
+                        title="Uninstall skin"
+                        aria-label="Uninstall active skin"
+                        className="rounded-lg border p-2 text-red-400 transition-colors hover:bg-red-500/10"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {activeSkin && !activeSkin.builtin && activeSkin.schemes.length > 0 && (
+                  <div
+                    className="flex items-center justify-between border-t pt-3"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <span className="text-sm">Skin Scheme</span>
+                    <CustomSelect<string>
+                      value={activeSchemeId}
+                      align="right"
+                      ariaLabel="Skin Scheme"
+                      className="w-56"
+                      options={activeSkin.schemes.map((sc) => ({
+                        value: sc.id,
+                        label: sc.name,
+                      }))}
+                      onChange={(val) => void setActiveSkin(activeSkin.id, val)}
+                    />
+                  </div>
+                )}
+
+                {activeSkin &&
+                  activeSkin.parameters.map((param) => {
+                    const currentVal = activeParams[param.id] ?? param.default;
+                    return (
+                      <div
+                        key={param.id}
+                        className="flex items-center justify-between border-t pt-3 text-sm"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <span>{param.label}</span>
+                        {param.type === "boolean" && (
+                          <ToggleSwitch
+                            checked={Boolean(currentVal)}
+                            onChange={(v) => void setSkinParam(param.id, v)}
+                            ariaLabel={param.label}
+                          />
+                        )}
+                        {param.type === "select" && (
+                          <CustomSelect<string>
+                            value={String(currentVal)}
+                            align="right"
+                            ariaLabel={param.label}
+                            className="w-48"
+                            options={(param.options ?? []).map((opt) => ({
+                              value: opt,
+                              label: opt,
+                            }))}
+                            onChange={(v) => void setSkinParam(param.id, v)}
+                          />
+                        )}
+                        {param.type === "range" && (
+                          <div className="flex w-48 items-center gap-2">
+                            <Slider
+                              value={Number(currentVal)}
+                              min={param.min ?? 0}
+                              max={param.max ?? 100}
+                              step={param.step ?? 1}
+                              onChange={(v) => void setSkinParam(param.id, v)}
+                              ariaLabel={param.label}
+                            />
+                            <span
+                              className="w-10 text-right font-mono text-xs"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              {Number(currentVal)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                <div
+                  className="flex items-center justify-between gap-4 border-t pt-3 text-sm"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div>
+                    <span>Developer Mode (Skin Hot-Reload)</span>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Automatically re-sanitizes and reloads folder skins when files change.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={developerMode}
+                    onChange={(v) => void setDeveloperMode(v)}
+                    ariaLabel="Developer Mode (Skin Hot-Reload)"
                   />
                 </div>
               </section>
@@ -771,6 +1015,81 @@ export function SettingsView() {
           )}
         </div>
       </div>
+
+      {pendingImport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div
+            className="w-full max-w-md space-y-4 rounded-2xl border p-6 shadow-2xl"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+              <div>
+                <h4 className="text-base font-bold">Install Local Skinpack?</h4>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                  A local <code>.tdskin</code> SHA-256 hash only verifies file integrity, not
+                  trust. Only install skins from authors you trust.
+                </p>
+              </div>
+            </div>
+
+            <div
+              className="space-y-1.5 rounded-xl border p-3 text-xs"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex justify-between">
+                <span style={{ color: "var(--text-secondary)" }}>Name</span>
+                <span className="font-medium">
+                  {pendingImport.inspection.name} (v{pendingImport.inspection.version})
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span style={{ color: "var(--text-secondary)" }}>Author</span>
+                <span>{pendingImport.inspection.author}</span>
+              </div>
+              <div className="flex justify-between">
+                <span style={{ color: "var(--text-secondary)" }}>Base Layout</span>
+                <span>{pendingImport.inspection.base_layout}</span>
+              </div>
+              <div className="flex justify-between">
+                <span style={{ color: "var(--text-secondary)" }}>Assets</span>
+                <span>{pendingImport.inspection.asset_count}</span>
+              </div>
+              <div className="pt-1">
+                <span style={{ color: "var(--text-secondary)" }}>SHA-256</span>
+                <p className="mt-0.5 break-all font-mono text-[10px] opacity-80">
+                  {pendingImport.inspection.sha256}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={cancelPendingImport}
+                className="rounded-lg border px-4 py-1.5 text-xs font-medium"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmImportPendingSkin()}
+                className="rounded-lg px-4 py-1.5 text-xs font-semibold text-white"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                Install Skin
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

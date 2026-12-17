@@ -99,10 +99,17 @@ npm run tauri build
 cargo test --workspace
 ```
 
+### Prebuilt Windows Releases
+Download `tonedeaf_1.0.0_x64-setup.exe` (installer) or `tonedeaf_1.0.0_x64-portable.exe` from the [GitHub Releases](https://github.com/somewherefm/tonedeaf/releases) page.
+
+> **Note:** Prebuilt `.exe` binaries are currently **unsigned**, so Windows SmartScreen may show a warning on first launch (*More info → Run anyway*).
+
 ## Roadmap
-- **v1.2:** Structural Skinpacks (Spotify TUI, Neo-Brutalism, Retro/Win98)
+- **v1.2:** Skin Engine (`.tdskin` + hardened CSSOM sanitizer) & Spotify TUI structural skin
+- **v1.3:** Plugins Engine, Network/Offline controls & Online Radio (`Radio-Browser.info`)
+- **v1.4:** Free Community Marketplace (`somewherefm/tonedeaf-marketplace`)
 - **v2.0:** Android companion powered by `crates/core` + Media3
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency attributions.

@@ -99,6 +99,7 @@ export function Sidebar() {
 
   return (
     <aside
+      data-slot="sidebar"
       className="flex h-full w-60 shrink-0 flex-col border-r px-3 pt-2 pb-3 select-none"
       style={{
         backgroundColor: "var(--bg-sidebar)",

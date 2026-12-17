@@ -145,6 +145,7 @@ export function PlayerBar() {
 
   return (
     <footer
+      data-slot="playerbar"
       className="relative flex h-[76px] shrink-0 items-center justify-between gap-4 border-t px-4 select-none"
       style={{
         backgroundColor: "var(--bg-surface)",
@@ -157,6 +158,7 @@ export function PlayerBar() {
           <>
             <button
               type="button"
+              data-slot="cover-art"
               onClick={toggleNowPlaying}
               onContextMenu={(e) => openTrackMenu(e, syncedTrack)}
               title="Open Fullscreen Now Playing"
@@ -325,6 +327,7 @@ export function PlayerBar() {
         >
           <span className="w-10 text-right">{formatDurationMs(effectivePos)}</span>
           <div
+            data-slot="scrubber"
             className="flex-1"
             onMouseEnter={() => setSeekHovered(true)}
             onMouseLeave={() => setSeekHovered(false)}

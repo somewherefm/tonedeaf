@@ -239,6 +239,7 @@ export function QueueDrawer() {
 
   return (
     <aside
+      data-slot="queue-drawer"
       className="animate-drawer-in flex h-full w-80 shrink-0 flex-col border-l select-none"
       style={{
         backgroundColor: "var(--bg-sidebar)",
