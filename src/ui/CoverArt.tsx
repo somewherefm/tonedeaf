@@ -15,6 +15,7 @@ export function CoverArt({ hash, alt, size = 300, className = "" }: CoverArtProp
   if (!src) {
     return (
       <div
+        data-slot="cover-art"
         className={`flex aspect-square w-full items-center justify-center rounded-lg border ${className}`}
         style={{
           backgroundColor: "var(--bg-sidebar)",
@@ -28,6 +29,7 @@ export function CoverArt({ hash, alt, size = 300, className = "" }: CoverArtProp
 
   return (
     <img
+      data-slot="cover-art"
       src={src}
       alt={alt}
       loading="lazy"

@@ -42,8 +42,17 @@ export function AlbumDetail() {
         </div>
 
         <div className="min-w-0 flex-1 space-y-2">
-          <h2 className="text-3xl font-bold tracking-tight">{album.title}</h2>
-          <p className="text-base font-medium" style={{ color: "var(--accent)" }}>
+          <span data-slot="album-type-label" className="hidden text-xs font-medium">
+            Album
+          </span>
+          <h2 data-slot="album-title" className="text-3xl font-bold tracking-tight">
+            {album.title}
+          </h2>
+          <p
+            data-slot="album-artist"
+            className="text-base font-medium"
+            style={{ color: "var(--accent)" }}
+          >
             {album.artist}
           </p>
           <p className="text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>

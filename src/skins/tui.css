@@ -1,0 +1,202 @@
+@font-face {
+  font-family: "asciid";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/asciid.woff") format("woff");
+}
+
+[data-layout="tui"] {
+  font-family: var(--font-mono);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+[data-layout="tui"] *,
+[data-layout="tui"] *::before,
+[data-layout="tui"] *::after {
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  font-family: var(--font-mono);
+}
+
+/* Browser surfaces: selection, caret, keyboard focus */
+[data-layout="tui"] ::selection {
+  background-color: var(--accent);
+  color: var(--bg-canvas);
+}
+
+[data-layout="tui"] input,
+[data-layout="tui"] textarea {
+  caret-color: var(--accent);
+}
+
+[data-layout="tui"] :focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* Crisp bordered terminal panes */
+.tui-box {
+  position: relative;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-canvas);
+}
+
+.tui-box:focus-within,
+.tui-box[data-active="true"] {
+  border-color: var(--accent);
+}
+
+.tui-box-title {
+  position: absolute;
+  top: -0.625rem;
+  left: 0.625rem;
+  padding: 0 0.375rem;
+  font-size: 0.7rem;
+  line-height: 1.2;
+  letter-spacing: 0.04em;
+  text-transform: lowercase;
+  background-color: var(--bg-canvas);
+  color: var(--text-secondary);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.tui-box:focus-within > .tui-box-title,
+.tui-box[data-active="true"] > .tui-box-title {
+  color: var(--accent);
+}
+
+.tui-box-actions {
+  position: absolute;
+  top: -0.625rem;
+  right: 0.625rem;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0 0.375rem;
+  font-size: 0.65rem;
+  line-height: 1.2;
+  background-color: var(--bg-canvas);
+}
+
+/* Queue / Lyrics right drawer styled as a matching TUI pane */
+[data-layout="tui"] [data-slot="queue-drawer"] {
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-canvas) !important;
+}
+
+/* WCAG contrast fix: dark ink on bright/pastel TUI accents */
+[data-layout="tui"] button.text-white[style*="--accent"],
+[data-layout="tui"] a.text-white[style*="--accent"] {
+  color: var(--bg-canvas) !important;
+  font-weight: 700;
+}
+
+[data-layout="tui"] button[role="switch"][aria-checked="true"] > span {
+  background-color: var(--bg-canvas) !important;
+}
+
+[data-layout="tui"] button[role="switch"][aria-checked="false"] > span {
+  background-color: var(--text-secondary) !important;
+}
+
+/* Cover Art: off — collapse both cover elements AND their fixed-size wrappers */
+[data-layout="tui"][data-tui-cover="off"] [data-slot="main-content"] [data-slot="cover-art"],
+[data-layout="tui"][data-tui-cover="off"] [data-slot="main-content"] [data-slot="cover-spacer"],
+[data-layout="tui"][data-tui-cover="off"] [data-slot="main-content"] div:has(> [data-slot="cover-art"]),
+[data-layout="tui"][data-tui-cover="off"] [data-slot="queue-drawer"] div:has(> [data-slot="cover-art"]) {
+  display: none !important;
+}
+
+[data-layout="tui"][data-tui-cover="off"] [data-slot="home-album-card"] {
+  border: 1px solid var(--border-subtle);
+  padding: 0.5rem 0.625rem;
+  background-color: var(--bg-surface);
+  transition: border-color 120ms ease;
+}
+
+[data-layout="tui"][data-tui-cover="off"] [data-slot="home-album-card"]:hover {
+  border-color: var(--accent);
+}
+
+/* Compact terminal density for embedded Clean views */
+[data-layout="tui"] [data-slot="main-content"] h2 {
+  font-size: 1rem;
+  line-height: 1.4;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+/* Spicetify `text` ASCII display header on opened albums, artists & playlists */
+[data-layout="tui"] [data-slot="album-type-label"],
+[data-layout="tui"] [data-slot="entity-type-label"] {
+  display: block;
+  color: var(--text-primary);
+  margin-bottom: 0.15rem;
+}
+
+[data-layout="tui"] [data-slot="main-content"] h2[data-slot="album-title"],
+[data-layout="tui"] [data-slot="main-content"] h2[data-slot="entity-title"] {
+  font-family: "asciid", var(--font-mono) !important;
+  font-size: clamp(2.25rem, 5.2vw, 3.75rem) !important;
+  font-weight: 400 !important;
+  line-height: 1.08 !important;
+  letter-spacing: 0.02em !important;
+  text-transform: none !important;
+  color: var(--accent);
+  padding: 0.2rem 0 0.1rem;
+  word-break: break-word;
+}
+
+[data-layout="tui"] [data-slot="album-artist"] {
+  color: var(--text-primary) !important;
+  font-size: 0.875rem;
+}
+
+[data-layout="tui"] [data-slot="main-content"] h3 {
+  font-size: 0.875rem;
+}
+
+[data-layout="tui"] [data-slot="main-content"] .px-8 {
+  padding-left: 1rem;
+  padding-right: 1rem;
+}
+
+[data-layout="tui"] [data-slot="main-content"] .px-6 {
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+}
+
+[data-layout="tui"] [data-slot="main-content"] .py-6,
+[data-layout="tui"] [data-slot="main-content"] .py-7 {
+  padding-top: 0.75rem;
+  padding-bottom: 0.75rem;
+}
+
+[data-layout="tui"] [data-slot="main-content"] .pt-6 {
+  padding-top: 0.75rem;
+}
+
+[data-layout="tui"] [data-slot="main-content"] .p-8 {
+  padding: 1rem;
+}
+
+/* Terminal scrollbars */
+[data-layout="tui"] ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+[data-layout="tui"] ::-webkit-scrollbar-track {
+  background: var(--bg-canvas);
+}
+
+[data-layout="tui"] ::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+}
+
+[data-layout="tui"] ::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
+}

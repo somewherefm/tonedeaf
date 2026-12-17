@@ -679,7 +679,7 @@ export function SettingsView() {
                 >
                   <div>
                     <span className="text-sm">Colour Palette</span>
-                    {activeSkin && !activeSkin.builtin && (
+                    {activeSkin && activeSkin.id !== "clean" && (
                       <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
                         Controlled by active skin scheme
                       </p>
@@ -687,7 +687,7 @@ export function SettingsView() {
                   </div>
                   <div
                     className={
-                      activeSkin && !activeSkin.builtin
+                      activeSkin && activeSkin.id !== "clean"
                         ? "pointer-events-none opacity-50"
                         : ""
                     }
@@ -746,7 +746,7 @@ export function SettingsView() {
                   borderColor: "var(--border-subtle)",
                 }}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h4 className="text-sm font-semibold">Skinpacks</h4>
                     <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
@@ -845,7 +845,7 @@ export function SettingsView() {
                   </div>
                 </div>
 
-                {activeSkin && !activeSkin.builtin && activeSkin.schemes.length > 0 && (
+                {activeSkin && activeSkin.id !== "clean" && activeSkin.schemes.length > 0 && (
                   <div
                     className="flex items-center justify-between border-t pt-3"
                     style={{ borderColor: "var(--border-subtle)" }}

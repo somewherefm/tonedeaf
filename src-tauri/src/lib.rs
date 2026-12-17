@@ -38,9 +38,9 @@ use tonedeaf_core::playback::{
 };
 use tonedeaf_core::playlist_io::{export_playlist_m3u8, import_playlist_m3u8, M3uImportSummary};
 use tonedeaf_core::skins::{
-    build_skin_css_with_placeholders, builtin_clean_skin_summary, ingest_skin_zip,
-    inspect_skin_zip, load_all_skins, summary_from_record, CachedSkinRecord, LocalSkinInspection,
-    SkinSummary,
+    build_builtin_spotify_tui_css, build_skin_css_with_placeholders, builtin_clean_skin_summary,
+    builtin_spotify_tui_summary, ingest_skin_zip, inspect_skin_zip, load_all_skins,
+    summary_from_record, CachedSkinRecord, LocalSkinInspection, SkinSummary,
 };
 use tonedeaf_core::traits::{
     AudioDeviceInfo, MediaMetadataSnapshot, PlaybackStatus,
@@ -1063,21 +1063,14 @@ struct ActiveSkinPayload {
 }
 
 fn read_str_setting(conn: &rusqlite::Connection, key: &str, default: &str) -> String {
-    conn.query_row(
-        "SELECT value FROM settings WHERE key = ?1",
-        [key],
-        |row| row.get::<_, String>(0),
-    )
-    .unwrap_or_else(|_| default.to_string())
+    get_setting(conn, key)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| default.to_string())
 }
 
 fn write_str_setting(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(), String> {
-    conn.execute(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-        rusqlite::params![key, value],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    set_setting(conn, key, value).map_err(|e| e.to_string())
 }
 
 fn build_active_skin_payload(
@@ -1105,6 +1098,24 @@ fn build_active_skin_payload(
             base_layout: "clean".to_string(),
             params,
             css_template: String::new(),
+            asset_files: std::collections::HashMap::new(),
+            warnings,
+        };
+    }
+
+    if requested_skin == "spotify-tui" {
+        params
+            .entry("cover".to_string())
+            .or_insert_with(|| serde_json::json!("off"));
+        let (scheme_id, css_template, scheme_modes) =
+            build_builtin_spotify_tui_css(&requested_scheme);
+        return ActiveSkinPayload {
+            skin_id: "spotify-tui".to_string(),
+            scheme_id,
+            scheme_modes,
+            base_layout: "tui".to_string(),
+            params,
+            css_template,
             asset_files: std::collections::HashMap::new(),
             warnings,
         };
@@ -1166,7 +1177,7 @@ fn cmd_list_skins(state: State<'_, AppState>) -> Result<Vec<SkinSummary>, String
     let (records, _warnings) = load_all_skins(&state.skins_dir, &state.skins_cache_dir);
     let mut reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
     *reg = records;
-    let mut list = vec![builtin_clean_skin_summary()];
+    let mut list = vec![builtin_clean_skin_summary(), builtin_spotify_tui_summary()];
     list.extend(reg.iter().map(summary_from_record));
     Ok(list)
 }
@@ -1188,15 +1199,21 @@ fn cmd_set_active_skin(
     params: Option<std::collections::HashMap<String, serde_json::Value>>,
 ) -> Result<ActiveSkinPayload, String> {
     let reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
-    if skin_id != "clean" && !reg.iter().any(|r| r.manifest.id == skin_id) {
+    if skin_id != "clean"
+        && skin_id != "spotify-tui"
+        && !reg.iter().any(|r| r.manifest.id == skin_id)
+    {
         return Err(format!("Unknown skin '{}'", skin_id));
     }
     let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let prev_skin = read_str_setting(&conn, "active_skin_id", "clean");
     write_str_setting(&conn, "active_skin_id", &skin_id)?;
     if let Some(scheme) = scheme_id {
         write_str_setting(&conn, "active_skin_scheme", &scheme)?;
     } else if skin_id == "clean" {
         write_str_setting(&conn, "active_skin_scheme", "default")?;
+    } else if skin_id == "spotify-tui" {
+        write_str_setting(&conn, "active_skin_scheme", "rose-pine")?;
     } else if let Some(record) = reg.iter().find(|r| r.manifest.id == skin_id) {
         if let Some(first_scheme) = record.manifest.schemes.first() {
             write_str_setting(&conn, "active_skin_scheme", &first_scheme.id)?;
@@ -1205,6 +1222,8 @@ fn cmd_set_active_skin(
     if let Some(p) = params {
         let json = serde_json::to_string(&p).map_err(|e| e.to_string())?;
         write_str_setting(&conn, "active_skin_params", &json)?;
+    } else if prev_skin != skin_id {
+        write_str_setting(&conn, "active_skin_params", "{}")?;
     }
     Ok(build_active_skin_payload(&conn, &reg, Vec::new()))
 }
@@ -1251,8 +1270,8 @@ fn cmd_import_local_skin(
 
 #[tauri::command]
 fn cmd_remove_skin(state: State<'_, AppState>, skin_id: String) -> Result<(), String> {
-    if skin_id == "clean" {
-        return Err("Cannot remove built-in clean skin".to_string());
+    if skin_id == "clean" || skin_id == "spotify-tui" {
+        return Err("Cannot remove built-in skin".to_string());
     }
     let cache_subdir = state.skins_cache_dir.join(&skin_id);
     if cache_subdir.exists() {

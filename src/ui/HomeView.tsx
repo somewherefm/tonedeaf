@@ -48,6 +48,7 @@ export function HomeView() {
           {albums.map((album) => (
             <div
               key={album.id}
+              data-slot="home-album-card"
               onClick={() => handleOpenAlbum(album.id)}
               onContextMenu={(e) => openAlbumMenu(e, album.id, album.title)}
               className="group cursor-pointer"

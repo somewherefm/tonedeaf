@@ -79,7 +79,12 @@ export function ArtistView() {
                   />
                 </div>
                 <div>
-                  <h2 className="text-3xl font-bold tracking-tight">{selectedArtist.artist.name}</h2>
+                  <span data-slot="entity-type-label" className="hidden text-xs font-medium">
+                    Artist
+                  </span>
+                  <h2 data-slot="entity-title" className="text-3xl font-bold tracking-tight">
+                    {selectedArtist.artist.name}
+                  </h2>
                   <p className="mt-1 text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
                     {selectedArtist.albums.length}{" "}
                     {selectedArtist.albums.length === 1 ? "album" : "albums"} ·{" "}

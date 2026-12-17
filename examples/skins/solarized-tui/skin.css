@@ -1,0 +1,3 @@
+[data-skin="solarized-tui"] [data-slot="playerbar"] {
+  border-color: var(--accent);
+}

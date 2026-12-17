@@ -20,6 +20,7 @@ export function Shell() {
   const activeSkinId = useSkinStore((s) => s.activeSkinId);
   const activeLayout = useSkinStore((s) => s.activeLayout);
   const activeSchemeModes = useSkinStore((s) => s.activeSchemeModes);
+  const activeParams = useSkinStore((s) => s.activeParams);
   const initLibrary = useLibraryStore((s) => s.init);
   const initPlayback = usePlayerStore((s) => s.initPlayback);
   const currentAlbumId = usePlayerStore((s) => s.currentTrack?.album_id ?? null);
@@ -175,6 +176,8 @@ export function Shell() {
       root.dataset.mode = darkOnly ? "dark" : resolveEffectiveMode(mode);
       root.dataset.palette = palette;
       root.dataset.skin = activeSkinId;
+      root.dataset.layout = activeLayout;
+      root.dataset.tuiCover = String(activeParams.cover ?? "off");
       raf1 = requestAnimationFrame(() => {
         raf2 = requestAnimationFrame(() => {
           delete root.dataset.transitions;
@@ -197,7 +200,7 @@ export function Shell() {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [mode, palette, activeSkinId, activeSchemeModes]);
+  }, [mode, palette, activeSkinId, activeLayout, activeSchemeModes, activeParams]);
 
   useEffect(() => {
     if (prevMiniRef.current === miniPlayer) return;
