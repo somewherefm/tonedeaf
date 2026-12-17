@@ -11,3 +11,4 @@ symphonia = { version = "0.5", features = ["aac", "alac", "flac", "isomp4", "mp3
 opus-decoder = "0.1"
 rubato = "0.16"
 rtrb = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking"] }

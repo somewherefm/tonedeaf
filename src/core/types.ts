@@ -7,6 +7,7 @@ export type LibrarySection =
   | "favourites"
   | "history"
   | "playlists"
+  | "radio"
   | "settings";
 
 export type RightDrawerTab = "queue" | "lyrics";
@@ -371,4 +372,105 @@ export interface ActiveSkinPayload {
   cssTemplate: string;
   assetFiles: Record<string, string>;
   warnings: string[];
+}
+
+export interface NetworkLogEntry {
+  id: number;
+  timestamp: number;
+  host: string;
+  purpose: string;
+  bytes: number;
+  blocked: boolean;
+}
+
+export interface NetworkSettingsSnapshot {
+  offline_mode: boolean;
+  plugin_allowlists: Record<string, string[]>;
+}
+
+export interface SidebarItemContribution {
+  id: string;
+  label: string;
+  icon: string;
+  section: string;
+  shortcut_hint?: string | null;
+}
+
+export interface ViewContribution {
+  id: string;
+  title: string;
+}
+
+export interface PluginContributions {
+  sidebar_items: SidebarItemContribution[];
+  views: ViewContribution[];
+  settings_sections: { id: string; label: string }[];
+  context_menu_actions: { id: string; label: string; target: string }[];
+  now_playing_badges: { id: string; label: string }[];
+}
+
+export interface PluginDescriptor {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  builtin: boolean;
+  enabled: boolean;
+  default_allowed_hosts: string[];
+  contributions: PluginContributions;
+}
+
+export interface RadioStation {
+  stationuuid: string;
+  name: string;
+  url_resolved: string;
+  country: string;
+  tags: string;
+  favicon: string;
+  bitrate: number;
+  codec: string;
+  votes: number;
+  clickcount: number;
+}
+
+export interface RadioFavourite {
+  stationuuid: string;
+  name: string;
+  country: string;
+  tags: string;
+  favicon: string;
+  last_url: string;
+  bitrate: number;
+  codec: string;
+  unavailable: boolean;
+  added_at: number;
+}
+
+export interface RadioHistoryEntry {
+  id: number;
+  stationuuid: string;
+  name: string;
+  country: string;
+  tags: string;
+  stream_title?: string | null;
+  played_at: number;
+}
+
+export interface LocalResumeSnapshot {
+  track_id: number;
+  title: string;
+  artist: string;
+  album: string;
+  position_ms: number;
+}
+
+export interface RadioStatePayload {
+  active: boolean;
+  stream_state: string;
+  station: RadioStation | null;
+  stream_title: string | null;
+  error: string | null;
+  reconnect_attempt: number;
+  resume_snapshot: LocalResumeSnapshot | null;
 }

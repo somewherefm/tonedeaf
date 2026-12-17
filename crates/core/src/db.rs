@@ -279,7 +279,30 @@ pub fn init_schema(conn: &Connection) -> Result<(), CoreError> {
             offset_ms INTEGER NOT NULL DEFAULT 0
         );
 
-        PRAGMA user_version = 2;
+        CREATE TABLE IF NOT EXISTS radio_favourites (
+            stationuuid TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            country TEXT NOT NULL DEFAULT '',
+            tags TEXT NOT NULL DEFAULT '',
+            favicon TEXT NOT NULL DEFAULT '',
+            last_url TEXT NOT NULL DEFAULT '',
+            bitrate INTEGER NOT NULL DEFAULT 0,
+            codec TEXT NOT NULL DEFAULT '',
+            unavailable INTEGER NOT NULL DEFAULT 0,
+            added_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS radio_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            stationuuid TEXT NOT NULL,
+            name TEXT NOT NULL,
+            country TEXT NOT NULL DEFAULT '',
+            tags TEXT NOT NULL DEFAULT '',
+            stream_title TEXT,
+            played_at INTEGER NOT NULL
+        );
+
+        PRAGMA user_version = 3;
         ",
     )?;
     normalize_existing_album_artists(conn)?;
@@ -1644,6 +1667,164 @@ pub fn get_listening_stats(conn: &Connection) -> Result<ListeningStats, CoreErro
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadioFavourite {
+    pub stationuuid: String,
+    pub name: String,
+    pub country: String,
+    pub tags: String,
+    pub favicon: String,
+    pub last_url: String,
+    pub bitrate: i64,
+    pub codec: String,
+    pub unavailable: bool,
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadioHistoryEntry {
+    pub id: i64,
+    pub stationuuid: String,
+    pub name: String,
+    pub country: String,
+    pub tags: String,
+    pub stream_title: Option<String>,
+    pub played_at: i64,
+}
+
+pub fn list_radio_favourites(conn: &Connection) -> Result<Vec<RadioFavourite>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT stationuuid, name, country, tags, favicon, last_url, bitrate, codec, unavailable, added_at
+         FROM radio_favourites
+         ORDER BY added_at DESC, name COLLATE NOCASE ASC",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(RadioFavourite {
+                stationuuid: r.get(0)?,
+                name: r.get(1)?,
+                country: r.get(2)?,
+                tags: r.get(3)?,
+                favicon: r.get(4)?,
+                last_url: r.get(5)?,
+                bitrate: r.get(6)?,
+                codec: r.get(7)?,
+                unavailable: r.get::<_, i64>(8)? != 0,
+                added_at: r.get(9)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn upsert_radio_favourite(conn: &Connection, fav: &RadioFavourite) -> Result<(), CoreError> {
+    let added = if fav.added_at > 0 {
+        fav.added_at
+    } else {
+        now_unix_secs()
+    };
+    conn.execute(
+        "INSERT INTO radio_favourites (
+            stationuuid, name, country, tags, favicon, last_url, bitrate, codec, unavailable, added_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)
+         ON CONFLICT(stationuuid) DO UPDATE SET
+            name = excluded.name,
+            country = excluded.country,
+            tags = excluded.tags,
+            favicon = excluded.favicon,
+            last_url = excluded.last_url,
+            bitrate = excluded.bitrate,
+            codec = excluded.codec,
+            unavailable = 0",
+        params![
+            fav.stationuuid,
+            fav.name,
+            fav.country,
+            fav.tags,
+            fav.favicon,
+            fav.last_url,
+            fav.bitrate,
+            fav.codec,
+            added,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn remove_radio_favourite(conn: &Connection, stationuuid: &str) -> Result<(), CoreError> {
+    conn.execute(
+        "DELETE FROM radio_favourites WHERE stationuuid = ?1",
+        [stationuuid],
+    )?;
+    Ok(())
+}
+
+pub fn mark_radio_favourite_unavailable(
+    conn: &Connection,
+    stationuuid: &str,
+    unavailable: bool,
+) -> Result<(), CoreError> {
+    conn.execute(
+        "UPDATE radio_favourites SET unavailable = ?1 WHERE stationuuid = ?2",
+        params![if unavailable { 1i64 } else { 0i64 }, stationuuid],
+    )?;
+    Ok(())
+}
+
+pub fn record_radio_history(
+    conn: &Connection,
+    stationuuid: &str,
+    name: &str,
+    country: &str,
+    tags: &str,
+    stream_title: Option<&str>,
+) -> Result<(), CoreError> {
+    conn.execute(
+        "INSERT INTO radio_history (stationuuid, name, country, tags, stream_title, played_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            stationuuid,
+            name,
+            country,
+            tags,
+            stream_title,
+            now_unix_secs(),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn list_radio_history(
+    conn: &Connection,
+    limit: usize,
+) -> Result<Vec<RadioHistoryEntry>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, stationuuid, name, country, tags, stream_title, played_at
+         FROM radio_history
+         ORDER BY played_at DESC, id DESC
+         LIMIT ?1",
+    )?;
+    let rows = stmt
+        .query_map([limit as i64], |r| {
+            Ok(RadioHistoryEntry {
+                id: r.get(0)?,
+                stationuuid: r.get(1)?,
+                name: r.get(2)?,
+                country: r.get(3)?,
+                tags: r.get(4)?,
+                stream_title: r.get(5)?,
+                played_at: r.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn clear_radio_history(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute("DELETE FROM radio_history", [])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1825,6 +2006,61 @@ mod tests {
         // Artist detail includes solo + featured + collab tracks.
         let detail = get_artist_detail(&conn, main_id).unwrap().unwrap();
         assert_eq!(detail.tracks.len(), 3);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn radio_favourites_unavailable_and_history_isolated_from_stats() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tonedeaf_radio_db_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let conn = open_database(&temp_dir.join("test.db")).unwrap();
+
+        let fav = RadioFavourite {
+            stationuuid: "uuid-jazz-1".into(),
+            name: "Late Night Jazz".into(),
+            country: "Japan".into(),
+            tags: "jazz,instrumental".into(),
+            favicon: "".into(),
+            last_url: "https://stream.example.org/jazz.mp3".into(),
+            bitrate: 128,
+            codec: "MP3".into(),
+            unavailable: false,
+            added_at: 1000,
+        };
+        upsert_radio_favourite(&conn, &fav).unwrap();
+        mark_radio_favourite_unavailable(&conn, "uuid-jazz-1", true).unwrap();
+
+        let favs = list_radio_favourites(&conn).unwrap();
+        assert_eq!(favs.len(), 1);
+        assert!(favs[0].unavailable);
+
+        record_radio_history(
+            &conn,
+            "uuid-jazz-1",
+            "Late Night Jazz",
+            "Japan",
+            "jazz",
+            Some("Bill Evans - Autumn Leaves"),
+        )
+        .unwrap();
+
+        let hist = list_radio_history(&conn, 20).unwrap();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(
+            hist[0].stream_title.as_deref(),
+            Some("Bill Evans - Autumn Leaves")
+        );
+
+        let stats = get_listening_stats(&conn).unwrap();
+        assert_eq!(stats.total_plays, 0);
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&temp_dir);

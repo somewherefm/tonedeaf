@@ -10,21 +10,25 @@ import {
   PictureInPicture2,
   Play,
   PlusCircle,
+  Radio,
   RefreshCw,
   Repeat,
   Repeat1,
   Shuffle,
   SkipBack,
   SkipForward,
+  Square,
   Volume1,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useContextMenuStore } from "../core/contextMenuStore";
 import { formatDurationMs } from "../core/format";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
+import { useRadioStore } from "../core/radioStore";
 import { CoverArt } from "./CoverArt";
 import { Slider } from "./CustomControls";
 
@@ -143,6 +147,16 @@ export function PlayerBar() {
   const VolumeIcon =
     muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
 
+  const radioActive = useRadioStore((s) => s.active);
+  const radioStreamState = useRadioStore((s) => s.streamState);
+  const radioStation = useRadioStore((s) => s.station);
+  const radioStreamTitle = useRadioStore((s) => s.streamTitle);
+  const radioError = useRadioStore((s) => s.error);
+  const resumeSnapshot = useRadioStore((s) => s.resumeSnapshot);
+  const stopRadio = useRadioStore((s) => s.stopRadio);
+  const resumeLocalAfterRadio = useRadioStore((s) => s.resumeLocalAfterRadio);
+  const dismissResumePrompt = useRadioStore((s) => s.dismissResumePrompt);
+
   return (
     <footer
       data-slot="playerbar"
@@ -152,9 +166,83 @@ export function PlayerBar() {
         borderColor: "var(--border-subtle)",
       }}
     >
+      {!radioActive && resumeSnapshot && (
+        <div
+          className="absolute -top-8 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-t-lg border border-b-0 px-3 py-1 text-xs shadow-sm"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <span style={{ color: "var(--text-secondary)" }}>
+            Resume <strong style={{ color: "var(--text-primary)" }}>{resumeSnapshot.album || resumeSnapshot.title}</strong> at{" "}
+            {formatDurationMs(resumeSnapshot.position_ms)}
+          </span>
+          <button
+            type="button"
+            onClick={() => void resumeLocalAfterRadio()}
+            className="rounded px-2 py-0.5 text-[11px] font-semibold text-white"
+            style={{ backgroundColor: "var(--accent)" }}
+          >
+            Resume
+          </button>
+          <button
+            type="button"
+            onClick={() => void dismissResumePrompt()}
+            className="p-0.5 opacity-60 hover:opacity-100"
+            title="Dismiss"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Left Zone: Cover + Title/Artist + Save Circle */}
       <div className="flex w-[30%] min-w-[200px] items-center gap-3.5">
-        {syncedTrack ? (
+        {radioActive && radioStation ? (
+          <>
+            <button
+              type="button"
+              onClick={() => setActiveSection("radio")}
+              className="flex h-14 w-14 shrink-0 items-center justify-center rounded-md border"
+              style={{
+                backgroundColor: "var(--accent-soft)",
+                borderColor: "var(--accent)",
+                color: "var(--accent)",
+              }}
+              title="Open Online Radio"
+            >
+              <Radio className="h-6 w-6" />
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span
+                  className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase text-white"
+                  style={{ backgroundColor: "var(--accent)" }}
+                >
+                  {radioStreamState === "buffering" || radioStreamState === "connecting"
+                    ? "Buffering..."
+                    : radioStreamState === "reconnecting"
+                    ? "Reconnecting..."
+                    : radioStreamState === "error"
+                    ? "Error"
+                    : "LIVE"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection("radio")}
+                  className="truncate text-sm font-medium hover:underline"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  {radioStation.name}
+                </button>
+              </div>
+              <p className="truncate text-xs" style={{ color: "var(--text-secondary)" }}>
+                {radioError || radioStreamTitle || radioStation.country || "Live Radio"}
+              </p>
+            </div>
+          </>
+        ) : syncedTrack ? (
           <>
             <button
               type="button"
@@ -246,15 +334,16 @@ export function PlayerBar() {
         <div className="flex items-center gap-5">
           <button
             type="button"
+            disabled={radioActive}
             onClick={() => void toggleShuffle()}
-            title={shuffleEnabled ? "Shuffle On (S)" : "Shuffle Off (S)"}
-            className="relative flex items-center justify-center p-1 transition-colors"
+            title={radioActive ? "Shuffle disabled on live radio" : shuffleEnabled ? "Shuffle On (S)" : "Shuffle Off (S)"}
+            className="relative flex items-center justify-center p-1 transition-colors disabled:opacity-30"
             style={{
-              color: shuffleEnabled ? "var(--accent)" : "var(--text-secondary)",
+              color: !radioActive && shuffleEnabled ? "var(--accent)" : "var(--text-secondary)",
             }}
           >
             <Shuffle className="h-4 w-4" />
-            {shuffleEnabled && (
+            {!radioActive && shuffleEnabled && (
               <span
                 className="absolute -bottom-0.5 h-1 w-1 rounded-full"
                 style={{ backgroundColor: "var(--accent)" }}
@@ -264,7 +353,7 @@ export function PlayerBar() {
 
           <button
             type="button"
-            disabled={queueCount === 0}
+            disabled={radioActive || queueCount === 0}
             onClick={() => void playPrev()}
             className="p-1 opacity-75 transition-opacity hover:opacity-100 disabled:opacity-30"
             style={{ color: "var(--text-primary)" }}
@@ -273,27 +362,42 @@ export function PlayerBar() {
             <SkipBack className="h-4 w-4 fill-current" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => void togglePlayPause()}
-            disabled={!syncedTrack}
-            className="flex h-8 w-8 items-center justify-center rounded-full transition-transform hover:scale-105 active:scale-95 disabled:opacity-35"
-            style={{
-              backgroundColor: "var(--text-primary)",
-              color: "var(--bg-surface)",
-            }}
-            title={isPlaying ? "Pause (Space)" : "Play (Space)"}
-          >
-            {isPlaying ? (
-              <Pause className="h-4 w-4 fill-current" />
-            ) : (
-              <Play className="h-4 w-4 translate-x-[1px] fill-current" />
-            )}
-          </button>
+          {radioActive ? (
+            <button
+              type="button"
+              onClick={() => void stopRadio()}
+              className="flex h-8 w-8 items-center justify-center rounded-full transition-transform hover:scale-105 active:scale-95"
+              style={{
+                backgroundColor: "var(--accent)",
+                color: "#fff",
+              }}
+              title="Stop Radio Stream"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void togglePlayPause()}
+              disabled={!syncedTrack}
+              className="flex h-8 w-8 items-center justify-center rounded-full transition-transform hover:scale-105 active:scale-95 disabled:opacity-35"
+              style={{
+                backgroundColor: "var(--text-primary)",
+                color: "var(--bg-surface)",
+              }}
+              title={isPlaying ? "Pause (Space)" : "Play (Space)"}
+            >
+              {isPlaying ? (
+                <Pause className="h-4 w-4 fill-current" />
+              ) : (
+                <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+              )}
+            </button>
+          )}
 
           <button
             type="button"
-            disabled={queueCount === 0}
+            disabled={radioActive || queueCount === 0}
             onClick={() => void playNext()}
             className="p-1 opacity-75 transition-opacity hover:opacity-100 disabled:opacity-30"
             style={{ color: "var(--text-primary)" }}
@@ -304,15 +408,16 @@ export function PlayerBar() {
 
           <button
             type="button"
+            disabled={radioActive}
             onClick={() => void cycleRepeat()}
-            title={`Repeat: ${repeatMode} (R)`}
-            className="relative flex items-center justify-center p-1 transition-colors"
+            title={radioActive ? "Repeat disabled on live radio" : `Repeat: ${repeatMode} (R)`}
+            className="relative flex items-center justify-center p-1 transition-colors disabled:opacity-30"
             style={{
-              color: repeatMode !== "off" ? "var(--accent)" : "var(--text-secondary)",
+              color: !radioActive && repeatMode !== "off" ? "var(--accent)" : "var(--text-secondary)",
             }}
           >
             {repeatMode === "one" ? <Repeat1 className="h-4 w-4" /> : <Repeat className="h-4 w-4" />}
-            {repeatMode !== "off" && (
+            {!radioActive && repeatMode !== "off" && (
               <span
                 className="absolute -bottom-0.5 h-1 w-1 rounded-full"
                 style={{ backgroundColor: "var(--accent)" }}
@@ -325,33 +430,49 @@ export function PlayerBar() {
           className="flex w-full items-center gap-2 text-[11px] tabular-nums"
           style={{ color: "var(--text-secondary)" }}
         >
-          <span className="w-10 text-right">{formatDurationMs(effectivePos)}</span>
-          <div
-            data-slot="scrubber"
-            className="flex-1"
-            onMouseEnter={() => setSeekHovered(true)}
-            onMouseLeave={() => setSeekHovered(false)}
-          >
-            <Slider
-              min={0}
-              max={maxMs}
-              step={100}
-              disabled={!syncedTrack || durationMs === 0}
-              value={Math.min(effectivePos, maxMs)}
-              ariaLabel="Seek position"
-              fillColor={
-                seekHovered || draggingMs !== null
-                  ? "var(--accent)"
-                  : "var(--text-primary)"
-              }
-              onChange={(v) => setDraggingMs(v)}
-              onChangeEnd={(v) => {
-                setDraggingMs(null);
-                void seekMs(v);
-              }}
-            />
-          </div>
-          <span className="w-10 text-left">{formatDurationMs(durationMs)}</span>
+          {radioActive ? (
+            <>
+              <span className="w-10 text-right font-semibold" style={{ color: "var(--accent)" }}>
+                LIVE
+              </span>
+              <div
+                data-slot="scrubber"
+                className="h-1 flex-1 rounded-full opacity-60"
+                style={{ backgroundColor: "var(--accent-soft)" }}
+              />
+              <span className="w-10 text-left">∞</span>
+            </>
+          ) : (
+            <>
+              <span className="w-10 text-right">{formatDurationMs(effectivePos)}</span>
+              <div
+                data-slot="scrubber"
+                className="flex-1"
+                onMouseEnter={() => setSeekHovered(true)}
+                onMouseLeave={() => setSeekHovered(false)}
+              >
+                <Slider
+                  min={0}
+                  max={maxMs}
+                  step={100}
+                  disabled={!syncedTrack || durationMs === 0}
+                  value={Math.min(effectivePos, maxMs)}
+                  ariaLabel="Seek position"
+                  fillColor={
+                    seekHovered || draggingMs !== null
+                      ? "var(--accent)"
+                      : "var(--text-primary)"
+                  }
+                  onChange={(v) => setDraggingMs(v)}
+                  onChangeEnd={(v) => {
+                    setDraggingMs(null);
+                    void seekMs(v);
+                  }}
+                />
+              </div>
+              <span className="w-10 text-left">{formatDurationMs(durationMs)}</span>
+            </>
+          )}
         </div>
       </div>
 

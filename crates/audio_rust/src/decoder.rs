@@ -67,18 +67,38 @@ impl OpenedDecoder {
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(ext);
         }
+        Self::open_from_mss(mss, hint, true, local_path)
+    }
 
+    pub fn open_stream(
+        source: Box<dyn symphonia::core::io::MediaSource>,
+        hint_ext: Option<&str>,
+    ) -> Result<Self, CoreError> {
+        let mss = MediaSourceStream::new(source, Default::default());
+        let mut hint = Hint::new();
+        if let Some(ext) = hint_ext {
+            hint.with_extension(ext);
+        }
+        Self::open_from_mss(mss, hint, false, "live-stream")
+    }
+
+    fn open_from_mss(
+        mss: MediaSourceStream,
+        hint: Hint,
+        enable_gapless: bool,
+        label: &str,
+    ) -> Result<Self, CoreError> {
         let probed = symphonia::default::get_probe()
             .format(
                 &hint,
                 mss,
                 &FormatOptions {
-                    enable_gapless: true,
+                    enable_gapless,
                     ..Default::default()
                 },
                 &MetadataOptions::default(),
             )
-            .map_err(|e| CoreError::Audio(format!("failed to probe '{local_path}': {e}")))?;
+            .map_err(|e| CoreError::Audio(format!("failed to probe '{label}': {e}")))?;
 
         let format = probed.format;
         let track = format

@@ -9,6 +9,7 @@ import {
   Mic2,
   Music,
   Plus,
+  Radio,
   Search,
   Settings,
   X,
@@ -16,6 +17,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
+import { getEnabledSidebarItems, usePluginStore } from "../core/pluginStore";
 import type { LibrarySection } from "../core/types";
 
 const TOP_ITEMS: { id: LibrarySection; label: string; icon: typeof Home }[] = [
@@ -37,6 +39,8 @@ export function Sidebar() {
   const setSearchQuery = usePlayerStore((s) => s.setSearchQuery);
 
   const playlists = useLibraryStore((s) => s.playlists);
+  const plugins = usePluginStore((s) => s.plugins);
+  const pluginSidebarItems = getEnabledSidebarItems(plugins);
   const selectedPlaylist = useLibraryStore((s) => s.selectedPlaylist);
   const openPlaylist = useLibraryStore((s) => s.openPlaylist);
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
@@ -212,6 +216,41 @@ export function Sidebar() {
             })}
           </ul>
         </div>
+
+        {pluginSidebarItems.length > 0 && (
+          <div>
+            <p
+              className="mb-1 px-2.5 text-[11px] font-semibold"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              Plugins
+            </p>
+            <ul className="space-y-0.5">
+              {pluginSidebarItems.map((item) => {
+                const section = item.section as LibrarySection;
+                const active = activeSection === section && !hasSearch;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => navigate(section)}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors ${
+                        active ? "font-semibold" : "font-medium hover:bg-[var(--bg-surface-hover)]/60"
+                      }`}
+                      style={{
+                        backgroundColor: active ? "var(--bg-surface-hover)" : "transparent",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      <Radio className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
 
         {/* Playlists */}
         <div className="group/playlists">

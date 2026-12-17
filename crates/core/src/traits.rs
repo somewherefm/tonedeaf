@@ -55,6 +55,31 @@ pub struct PlaybackStateSnapshot {
     pub volume: f32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveStreamSnapshot {
+    pub active: bool,
+    pub state: String,
+    pub stream_title: Option<String>,
+    pub error: Option<String>,
+    pub reconnect_attempt: u32,
+    pub bytes_read: u64,
+    pub host: Option<String>,
+}
+
+impl Default for LiveStreamSnapshot {
+    fn default() -> Self {
+        Self {
+            active: false,
+            state: "idle".to_string(),
+            stream_title: None,
+            error: None,
+            reconnect_attempt: 0,
+            bytes_read: 0,
+            host: None,
+        }
+    }
+}
+
 /// Player-level, URI-based audio playback interface.
 /// Desktop uses Rust-first Symphonia + audiopus + rubato + biquad + CPAL.
 /// Future Android delegates queue, gapless, and decoding to Media3 ExoPlayer (`content://` URIs).
@@ -88,6 +113,14 @@ pub trait AudioBackend: Send + Sync {
     fn state(&self) -> PlaybackStateSnapshot;
     fn gapless_transition_count(&self) -> u64 {
         0
+    }
+    fn play_live_stream(&self, _url: &str, _user_agent: &str) -> Result<(), CoreError> {
+        Err(CoreError::Audio(
+            "live streaming not supported by backend".into(),
+        ))
+    }
+    fn live_stream_state(&self) -> LiveStreamSnapshot {
+        LiveStreamSnapshot::default()
     }
 }
 

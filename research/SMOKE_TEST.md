@@ -39,3 +39,11 @@ Run this checklist on the **Clean** skin before merging any milestone branch int
 - [x] Selecting dark-only schemes (**Nord**, **Dracula**, **Spotify**) locks `Theme Mode` to `Dark` and disables the selector.
 - [x] Changing `Cover Art` parameter between `off`, `ascii`, and `normal` updates the sidebar cover pane, TUI album table/grid, and Fullscreen Now Playing (`Ctrl + L`).
 - [x] TUI shortcuts (`1`–`6`, `,`, `/`, `j`/`k`, `Enter`, `q`, `?`) work when not typing in inputs, do not trigger while typing in Search, and do not conflict with `Space` / `S` / `R` / `M`.
+
+## 7. Plugins, Network Controls & Online Radio (Milestone C)
+- [x] On first launch, `Settings → Plugins` shows **Online Radio** disabled (**OFF**) by default and no `Radio` item in the sidebar.
+- [ ] Enabling **Online Radio** adds `Radio` to the sidebar (Clean & TUI `7`) and opens the **Online Radio** view with Browse, Favourites, and History tabs plus Radio-Browser.info terms attribution.
+- [x] Playing a station resolves its URL, streams audio cleanly with `LIVE` / `Buffering...` indicator, updates live ICY `StreamTitle` in PlayerBar & SMTC, disables Seek/Next/Prev/Shuffle/Repeat, and keeps Volume, Mute, and EQ active.
+- [x] Stopping radio offers `"Resume <album/title> at <mm:ss>"` in PlayerBar; clicking `Resume` restores the paused local track at its saved position.
+- [x] Radio plays appear in `Radio → History` and **do not** increment local `Statistics` play counts.
+- [x] Enabling `Settings → Network → Offline Mode` mid-stream stops radio cleanly, blocks MusicBrainz/LRCLIB/Radio requests, and records only `host`, `purpose`, `bytes`, and `status` in the **Network Activity Log** (never full URLs/tokens).

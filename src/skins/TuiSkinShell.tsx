@@ -5,6 +5,8 @@ import { formatDurationMs } from "../core/format";
 import { useLibraryStore } from "../core/libraryStore";
 import { useNavigationStore } from "../core/navigationStore";
 import { usePlayerStore } from "../core/playerStore";
+import { getEnabledSidebarItems, isPluginEnabledInList, usePluginStore } from "../core/pluginStore";
+import { useRadioStore } from "../core/radioStore";
 import { useSkinStore } from "../core/skinStore";
 import type { LibrarySection, LyricsResult } from "../core/types";
 import { CoverArt } from "../ui/CoverArt";
@@ -78,6 +80,11 @@ export function handleTuiKeyDown(e: KeyboardEvent): boolean {
   if (key === "6") {
     e.preventDefault();
     jumpTo("playlists");
+    return true;
+  }
+  if (key === "7" && isPluginEnabledInList(usePluginStore.getState().plugins, "online-radio")) {
+    e.preventDefault();
+    jumpTo("radio");
     return true;
   }
   if (key === ",") {
@@ -266,6 +273,8 @@ function TuiSidebar() {
   const runSearch = useLibraryStore((s) => s.runSearch);
 
   const coverMode = useSkinStore((s) => String(s.activeParams.cover ?? "off"));
+  const plugins = usePluginStore((s) => s.plugins);
+  const pluginSidebarItems = getEnabledSidebarItems(plugins);
   const searchRef = useRef<HTMLInputElement>(null);
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
@@ -383,6 +392,33 @@ function TuiSidebar() {
                     style={{ color: "var(--text-secondary)" }}
                   >
                     {keyHint.trim() ? `[${keyHint}]` : ""}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+          {pluginSidebarItems.map((item) => {
+            const section = item.section as LibrarySection;
+            const active = !hasSearch && activeSection === section;
+            return (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  onClick={() => navigate(section)}
+                  className="flex w-full items-center justify-between px-1.5 py-0.5 text-left transition-colors hover:bg-[var(--bg-surface-hover)]"
+                  style={{
+                    color: active ? "var(--accent)" : "var(--text-primary)",
+                    backgroundColor: active ? "var(--accent-soft)" : "transparent",
+                  }}
+                >
+                  <span className="truncate">
+                    <span className="mr-1.5 inline-block w-2">
+                      {active ? ">" : " "}
+                    </span>
+                    {item.label}
+                  </span>
+                  <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                    {item.shortcut_hint ? `[${item.shortcut_hint}]` : ""}
                   </span>
                 </button>
               </li>
@@ -752,6 +788,16 @@ function TuiPlayerBar() {
   const [devOpen, setDevOpen] = useState(false);
   const devMenuRef = useRef<HTMLDivElement>(null);
 
+  const radioActive = useRadioStore((s) => s.active);
+  const radioStreamState = useRadioStore((s) => s.streamState);
+  const radioStation = useRadioStore((s) => s.station);
+  const radioStreamTitle = useRadioStore((s) => s.streamTitle);
+  const radioError = useRadioStore((s) => s.error);
+  const resumeSnapshot = useRadioStore((s) => s.resumeSnapshot);
+  const stopRadio = useRadioStore((s) => s.stopRadio);
+  const resumeLocalAfterRadio = useRadioStore((s) => s.resumeLocalAfterRadio);
+  const dismissResumePrompt = useRadioStore((s) => s.dismissResumePrompt);
+
   useEffect(() => {
     if (!devOpen) return;
     const onPointerDown = (e: PointerEvent) => {
@@ -774,8 +820,19 @@ function TuiPlayerBar() {
     ? tracks.find((t) => t.id === currentTrack.id) ?? currentTrack
     : null;
   const volPct = Math.round((muted ? 0 : volume) * 100);
-  const statusLabel =
-    status === "playing" ? "playing" : status === "paused" ? "paused" : "stopped";
+  const statusLabel = radioActive
+    ? radioStreamState === "buffering" || radioStreamState === "connecting"
+      ? "radio :: buffering"
+      : radioStreamState === "reconnecting"
+      ? "radio :: reconnecting"
+      : radioStreamState === "error"
+      ? "radio :: error"
+      : "radio :: live"
+    : status === "playing"
+    ? "playing"
+    : status === "paused"
+    ? "paused"
+    : "stopped";
 
   const codecLabel = liveTrack
     ? [
@@ -925,7 +982,24 @@ function TuiPlayerBar() {
 
       <div className="mb-1.5 flex items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-2">
-          {liveTrack ? (
+          {radioActive && radioStation ? (
+            <>
+              <span className="shrink-0 font-bold" style={{ color: "var(--accent)" }}>
+                [LIVE]
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveSection("radio")}
+                className="truncate font-semibold hover:underline"
+              >
+                {radioStation.name}
+              </button>
+              <span style={{ color: "var(--text-secondary)" }}>—</span>
+              <span className="truncate" style={{ color: "var(--text-secondary)" }}>
+                {radioError || radioStreamTitle || radioStation.country || "Live Radio"}
+              </span>
+            </>
+          ) : liveTrack ? (
             <>
               <button
                 type="button"
@@ -983,38 +1057,84 @@ function TuiPlayerBar() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2 font-bold">
-          <button
-            type="button"
-            onClick={() => void playPrev()}
-            className="px-1 hover:text-[var(--accent)]"
-            title="Previous"
-          >
-            [&lt;&lt;]
-          </button>
-          <button
-            type="button"
-            onClick={() => void togglePlayPause()}
-            className="border px-2 py-0.5 hover:border-[var(--accent)]"
-            style={{
-              borderColor: isPlaying ? "var(--accent)" : "var(--border-subtle)",
-              color: isPlaying ? "var(--accent)" : "var(--text-primary)",
-            }}
-            title="Play/Pause (Space)"
-          >
-            {isPlaying ? "[||]" : "[▶]"}
-          </button>
-          <button
-            type="button"
-            onClick={() => void playNext()}
-            className="px-1 hover:text-[var(--accent)]"
-            title="Next"
-          >
-            [&gt;&gt;]
-          </button>
+          {radioActive ? (
+            <button
+              type="button"
+              onClick={() => void stopRadio()}
+              className="border px-2 py-0.5 hover:border-[var(--accent)]"
+              style={{ borderColor: "var(--accent)", color: "var(--accent)" }}
+              title="Stop Radio Stream"
+            >
+              [■ stop]
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => void playPrev()}
+                className="px-1 hover:text-[var(--accent)]"
+                title="Previous"
+              >
+                [&lt;&lt;]
+              </button>
+              <button
+                type="button"
+                onClick={() => void togglePlayPause()}
+                className="border px-2 py-0.5 hover:border-[var(--accent)]"
+                style={{
+                  borderColor: isPlaying ? "var(--accent)" : "var(--border-subtle)",
+                  color: isPlaying ? "var(--accent)" : "var(--text-primary)",
+                }}
+                title="Play/Pause (Space)"
+              >
+                {isPlaying ? "[||]" : "[▶]"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void playNext()}
+                className="px-1 hover:text-[var(--accent)]"
+                title="Next"
+              >
+                [&gt;&gt;]
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      <TuiScrubberGauge />
+      {!radioActive && resumeSnapshot && (
+        <div className="mb-1 flex items-center justify-between gap-2 border-t pt-1 text-[11px]" style={{ borderColor: "var(--border-subtle)" }}>
+          <span className="truncate" style={{ color: "var(--text-secondary)" }}>
+            paused: {resumeSnapshot.album || resumeSnapshot.title} @ {formatDurationMs(resumeSnapshot.position_ms)}
+          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void resumeLocalAfterRadio()}
+              style={{ color: "var(--accent)" }}
+            >
+              [resume]
+            </button>
+            <button
+              type="button"
+              onClick={() => void dismissResumePrompt()}
+              style={{ color: "var(--text-secondary)" }}
+            >
+              [×]
+            </button>
+          </div>
+        </div>
+      )}
+
+      {radioActive ? (
+        <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <span style={{ color: "var(--accent)" }}>LIVE</span>
+          <div className="h-2 flex-1 border" style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--accent-soft)" }} />
+          <span>∞</span>
+        </div>
+      ) : (
+        <TuiScrubberGauge />
+      )}
     </footer>
   );
 }
@@ -1354,6 +1474,8 @@ export function TuiDesktopShell() {
         return "history";
       case "playlists":
         return "playlists";
+      case "radio":
+        return "online radio";
       case "stats":
         return "statistics";
       case "settings":

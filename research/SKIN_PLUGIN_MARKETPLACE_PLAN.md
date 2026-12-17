@@ -55,6 +55,7 @@
   - Live streams bypass seek, gapless, crossfade, WSOLA speed, ReplayGain, and R128; EQ and Volume stay active; SMTC omits timeline.
   - Radio runs as a separate session overlay (pauses & saves local queue, disables Next/Prev, offers `"Resume <album> at <time>"` on stop, and stops cleanly if Offline Mode is enabled mid-stream).
   - Dedicated `radio_history` & `radio_favourites` (keyed by `stationuuid` with display snapshot, re-resolved on play, marked unavailable instead of deleted) isolated from Statistics.
+  - **Post-v1.3 Radio Backlog:** Improve Online Radio catalogue & discovery (curated station directories like SomaFM / NTS / custom stations, country & language filtering, Radio Garden–style exploration, and optional HLS support).
 
 ---
 

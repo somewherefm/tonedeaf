@@ -4,22 +4,32 @@ import {
   FolderPlus,
   Info,
   Palette,
+  Puzzle,
   RefreshCw,
   SlidersHorizontal,
   Trash2,
   Volume2,
+  Wifi,
   X,
 } from "lucide-react";
 import { useState } from "react";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
+import { usePluginStore } from "../core/pluginStore";
 import { useSkinStore } from "../core/skinStore";
 import { useThemeStore } from "../core/themeStore";
 import type { GridDensity, ReplayGainMode, ThemeMode, ThemePalette } from "../core/types";
 import { CustomSelect, Slider } from "./CustomControls";
 import { EqualizerPanel } from "./EqualizerPanel";
 
-type SettingsCategory = "library" | "audio" | "equalizer" | "appearance" | "about";
+type SettingsCategory =
+  | "library"
+  | "audio"
+  | "equalizer"
+  | "appearance"
+  | "plugins"
+  | "network"
+  | "about";
 
 const CATEGORIES: {
   id: SettingsCategory;
@@ -30,6 +40,8 @@ const CATEGORIES: {
   { id: "audio", label: "Audio & Playback", icon: Volume2 },
   { id: "equalizer", label: "Equalizer", icon: SlidersHorizontal },
   { id: "appearance", label: "Appearance", icon: Palette },
+  { id: "plugins", label: "Plugins", icon: Puzzle },
+  { id: "network", label: "Network", icon: Wifi },
   { id: "about", label: "About & Shortcuts", icon: Info },
 ];
 
@@ -145,6 +157,18 @@ export function SettingsView() {
     revealInExplorer,
     startLoudnessAnalysis,
   } = useLibraryStore();
+  const {
+    plugins,
+    networkSettings,
+    networkLog,
+    setPluginEnabled,
+    setOfflineMode,
+    setPluginAllowlist,
+    refreshNetworkLog,
+    clearNetworkLog,
+  } = usePluginStore();
+  const [allowlistDrafts, setAllowlistDrafts] = useState<Record<string, string>>({});
+
   const {
     devices,
     selectedDeviceId,
@@ -933,6 +957,242 @@ export function SettingsView() {
                     ariaLabel="Developer Mode (Skin Hot-Reload)"
                   />
                 </div>
+              </section>
+            </>
+          )}
+
+          {activeCategory === "plugins" && (
+            <>
+              <div>
+                <h3 className="text-xl font-bold tracking-tight">Plugins</h3>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                  Manage optional built-in plugins and their UI contributions. All optional plugins default OFF.
+                </p>
+              </div>
+
+              <section
+                className="space-y-4 rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                {plugins.map((plugin, idx) => (
+                  <div
+                    key={plugin.id}
+                    className={`flex items-start justify-between gap-4 ${
+                      idx > 0 ? "border-t pt-4" : ""
+                    }`}
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold">{plugin.name}</span>
+                        <span
+                          className="rounded border px-1.5 py-0.5 text-[10px]"
+                          style={{
+                            borderColor: "var(--border-subtle)",
+                            color: "var(--text-secondary)",
+                          }}
+                        >
+                          v{plugin.version}
+                        </span>
+                      </div>
+                      <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                        {plugin.description}
+                      </p>
+                      <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                        Contributions:{" "}
+                        {[
+                          plugin.contributions.sidebar_items.length > 0 && "Sidebar",
+                          plugin.contributions.views.length > 0 && "View",
+                          plugin.contributions.now_playing_badges.length > 0 && "Player Badge",
+                        ]
+                          .filter(Boolean)
+                          .join(", ") || "None"}
+                      </p>
+                    </div>
+                    <ToggleSwitch
+                      checked={plugin.enabled}
+                      onChange={(v) => void setPluginEnabled(plugin.id, v)}
+                      ariaLabel={`Enable ${plugin.name}`}
+                    />
+                  </div>
+                ))}
+              </section>
+            </>
+          )}
+
+          {activeCategory === "network" && (
+            <>
+              <div>
+                <h3 className="text-xl font-bold tracking-tight">Network &amp; Privacy</h3>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                  All network calls run in Rust only. Control Offline Mode, per-plugin host allowlists, and inspect recent transfers.
+                </p>
+              </div>
+
+              <section
+                className="space-y-4 rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <span className="text-sm font-semibold">Offline Mode</span>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Blocks all outbound requests (MusicBrainz, LRCLIB, Online Radio) and stops any active radio stream cleanly.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={networkSettings.offline_mode}
+                    onChange={(v) => void setOfflineMode(v)}
+                    ariaLabel="Offline Mode"
+                  />
+                </div>
+              </section>
+
+              <section
+                className="space-y-3 rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div>
+                  <h4 className="text-sm font-semibold">Per-Plugin Host Allowlists</h4>
+                  <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                    Comma-separated host patterns (supports <code>*</code> and <code>*.domain</code>).
+                  </p>
+                </div>
+                {plugins.map((plugin) => {
+                  const currentList =
+                    networkSettings.plugin_allowlists[plugin.id] ??
+                    plugin.default_allowed_hosts;
+                  const draft =
+                    allowlistDrafts[plugin.id] ?? currentList.join(", ");
+                  return (
+                    <div
+                      key={plugin.id}
+                      className="space-y-1.5 border-t pt-3 text-xs"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="font-medium">{plugin.name}</div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={draft}
+                          onChange={(e) =>
+                            setAllowlistDrafts((prev) => ({
+                              ...prev,
+                              [plugin.id]: e.target.value,
+                            }))
+                          }
+                          className="flex-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs outline-none"
+                          style={{
+                            backgroundColor: "var(--bg-canvas)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const hosts = draft
+                              .split(",")
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            void setPluginAllowlist(plugin.id, hosts);
+                          }}
+                          className="rounded-lg px-3 py-1.5 font-semibold text-white"
+                          style={{ backgroundColor: "var(--accent)" }}
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </section>
+
+              <section
+                className="space-y-3 rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-semibold">Network Activity Log</h4>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Records host, purpose, and byte count only. Full URLs, query strings, and auth tokens are never stored.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void refreshNetworkLog()}
+                      className="rounded-lg border px-2.5 py-1 text-xs"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void clearNetworkLog()}
+                      className="rounded-lg border px-2.5 py-1 text-xs"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                {networkLog.length === 0 ? (
+                  <p className="py-4 text-center text-xs" style={{ color: "var(--text-secondary)" }}>
+                    No outbound network activity recorded in this session.
+                  </p>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto rounded-lg border text-xs" style={{ borderColor: "var(--border-subtle)" }}>
+                    <table className="w-full border-collapse text-left">
+                      <thead>
+                        <tr className="border-b text-[11px]" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}>
+                          <th className="px-2.5 py-1.5">Time</th>
+                          <th className="px-2.5 py-1.5">Host</th>
+                          <th className="px-2.5 py-1.5">Purpose</th>
+                          <th className="px-2.5 py-1.5 text-right">Bytes</th>
+                          <th className="px-2.5 py-1.5 text-right">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {networkLog.map((entry) => (
+                          <tr
+                            key={entry.id}
+                            className="border-b last:border-b-0"
+                            style={{ borderColor: "var(--border-subtle)" }}
+                          >
+                            <td className="px-2.5 py-1.5 tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                              {new Date(entry.timestamp * 1000).toLocaleTimeString()}
+                            </td>
+                            <td className="px-2.5 py-1.5 font-mono">{entry.host}</td>
+                            <td className="px-2.5 py-1.5">{entry.purpose}</td>
+                            <td className="px-2.5 py-1.5 text-right tabular-nums">
+                              {entry.bytes.toLocaleString()} B
+                            </td>
+                            <td
+                              className="px-2.5 py-1.5 text-right font-medium"
+                              style={{ color: entry.blocked ? "#ef4444" : "var(--accent)" }}
+                            >
+                              {entry.blocked ? "Blocked" : "Allowed"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </section>
             </>
           )}
