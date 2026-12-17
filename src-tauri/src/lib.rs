@@ -14,13 +14,16 @@ use tonedeaf_core::db::{
     dismiss_unparsable_file, get_album_detail, get_albums, get_artist_detail, get_artists,
     get_history, get_home_feed, get_listening_stats, get_lyrics_offset_ms,
     get_or_compute_album_accent, get_playlist_detail, get_random_tracks_excluding, get_setting,
-    get_track_by_id, get_track_by_path_norm, get_tracks, get_tracks_by_ids, list_folders,
-    list_playlists, list_tracks_missing_replaygain, list_unparsable_files, load_queue_state,
-    move_playlist_track, open_database, record_play, remove_folder, remove_playlist_track,
+    get_track_by_id, get_track_by_path_norm, get_tracks, get_tracks_by_ids,
+    clear_radio_history, list_folders, list_playlists, list_radio_favourites, list_radio_history,
+    list_tracks_missing_replaygain, list_unparsable_files, load_queue_state,
+    mark_radio_favourite_unavailable, move_playlist_track, open_database, record_play,
+    record_radio_history, remove_folder, remove_playlist_track, remove_radio_favourite,
     rename_playlist, save_playback_position, save_queue_state, search_library,
-    set_lyrics_offset_ms, set_setting, toggle_favourite, update_track_replaygain, AlbumDetail,
-    AlbumSummary, ArtistDetail, ArtistSummary, HistoryEntry, HomeFeed, LibraryTrack,
-    ListeningStats, MusicFolder, PlaylistDetail, PlaylistSummary, SearchResults, UnparsableFile,
+    set_lyrics_offset_ms, set_setting, toggle_favourite, update_track_replaygain,
+    upsert_radio_favourite, AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, HistoryEntry,
+    HomeFeed, LibraryTrack, ListeningStats, MusicFolder, PlaylistDetail, PlaylistSummary,
+    RadioFavourite, RadioHistoryEntry, SearchResults, UnparsableFile,
 };
 use tonedeaf_core::library::{
     ensure_cover_cached, extract_track_metadata, normalize_path, scan_library, ArtworkAccent,
@@ -33,10 +36,16 @@ use tonedeaf_core::metadata_edit::{
     write_deferred_album_track_tags, write_deferred_track_tags, AlbumMetadataUpdate,
     MusicBrainzMatch, TrackMetadataUpdate,
 };
+use tonedeaf_core::network::{
+    NetworkGovernor, NetworkLogEntry, NetworkSettingsSnapshot,
+};
 use tonedeaf_core::playback::{
     select_replaygain, QueueManager, QueueSnapshot, RepeatMode, ReplayGainMode,
 };
 use tonedeaf_core::playlist_io::{export_playlist_m3u8, import_playlist_m3u8, M3uImportSummary};
+use tonedeaf_core::plugins::{
+    builtin_plugins, default_plugin_allowlists, PluginDescriptor, ONLINE_RADIO_PLUGIN_ID,
+};
 use tonedeaf_core::skins::{
     build_builtin_spotify_tui_css, build_skin_css_with_placeholders, builtin_clean_skin_summary,
     builtin_spotify_tui_summary, ingest_skin_zip, inspect_skin_zip, load_all_skins,
@@ -88,6 +97,59 @@ pub struct AppState {
     pub pending_tag_writes: Arc<Mutex<Vec<PendingTagWrite>>>,
     pub pending_open_files: Arc<Mutex<Vec<String>>>,
     pub mb_rate_gate: Arc<tokio::sync::Mutex<Option<Instant>>>,
+    pub network_governor: Arc<NetworkGovernor>,
+    pub radio_session: Arc<Mutex<RadioSessionState>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadioStation {
+    pub stationuuid: String,
+    pub name: String,
+    pub url_resolved: String,
+    #[serde(default)]
+    pub country: String,
+    #[serde(default)]
+    pub tags: String,
+    #[serde(default)]
+    pub favicon: String,
+    #[serde(default)]
+    pub bitrate: i64,
+    #[serde(default)]
+    pub codec: String,
+    #[serde(default)]
+    pub votes: i64,
+    #[serde(default)]
+    pub clickcount: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalResumeSnapshot {
+    pub track_id: i64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub position_ms: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct RadioSessionState {
+    pub active_station: Option<RadioStation>,
+    pub last_logged_bytes: u64,
+    pub last_emitted_title: Option<String>,
+    pub last_emitted_state: String,
+    pub last_emitted_attempt: u32,
+    pub saved_local: Option<LocalResumeSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RadioStatePayload {
+    pub active: bool,
+    pub stream_state: String,
+    pub station: Option<RadioStation>,
+    pub stream_title: Option<String>,
+    pub error: Option<String>,
+    pub reconnect_attempt: u32,
+    pub resume_snapshot: Option<LocalResumeSnapshot>,
 }
 
 enum WatcherControl {
@@ -1463,6 +1525,11 @@ async fn cmd_fetch_online_lyrics(
     state: State<'_, AppState>,
     track_id: i64,
 ) -> Result<Option<LyricsResult>, String> {
+    let lrclib_host = state
+        .network_governor
+        .authorize_url(None, "https://lrclib.net/api/get", "lyrics lookup")
+        .map_err(|e| e.to_string())?;
+
     let (track, lyrics_dir) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let t = get_track_by_id(&conn, track_id)
@@ -1473,7 +1540,7 @@ async fn cmd_fetch_online_lyrics(
 
     let duration_secs = (track.duration_ms / 1000).max(1);
     let client = reqwest::Client::builder()
-        .user_agent("tonedeaf/1.0.0 (https://github.com/somewherefm/tonedeaf)")
+        .user_agent("tonedeaf/1.3.0 (https://github.com/somewherefm/tonedeaf)")
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
@@ -1491,6 +1558,10 @@ async fn cmd_fetch_online_lyrics(
         .send()
         .await
     {
+        let approx_bytes = resp.content_length().unwrap_or(512);
+        state
+            .network_governor
+            .record_transfer(&lrclib_host, "lyrics lookup", approx_bytes);
         if resp.status().is_success() {
             if let Ok(body) = resp.json::<LrcLibResponse>().await {
                 raw = body
@@ -1522,6 +1593,10 @@ async fn cmd_fetch_online_lyrics(
             .send()
             .await
             .map_err(|e| format!("LRCLIB search failed: {e}"))?;
+        let approx_bytes = resp.content_length().unwrap_or(512);
+        state
+            .network_governor
+            .record_transfer(&lrclib_host, "lyrics lookup", approx_bytes);
         if resp.status().is_success() {
             if let Ok(results) = resp.json::<Vec<LrcLibResponse>>().await {
                 raw = results
@@ -2231,6 +2306,10 @@ async fn cmd_search_musicbrainz(
     if !enabled {
         return Err("MusicBrainz lookup is disabled in Settings.".to_string());
     }
+    let mb_host = state
+        .network_governor
+        .authorize_url(None, "https://musicbrainz.org/ws/2/recording", "tag lookup")
+        .map_err(|e| e.to_string())?;
 
     let mut raw_title = title.trim().to_string();
     let mut raw_artist = artist.trim().to_string();
@@ -2295,8 +2374,14 @@ async fn cmd_search_musicbrainz(
         }
         let structured = clauses.join(" AND ");
         match run_mb_recording_query(&client, &state.mb_rate_gate, &structured).await {
-            Ok(hits) if !hits.is_empty() => return Ok(hits),
-            Ok(_) => {}
+            Ok(hits) => {
+                state
+                    .network_governor
+                    .record_transfer(&mb_host, "tag lookup", 1024);
+                if !hits.is_empty() {
+                    return Ok(hits);
+                }
+            }
             Err(e) => mb_error = Some(e),
         }
     }
@@ -2304,21 +2389,45 @@ async fn cmd_search_musicbrainz(
     // Pass 2: Free-text MusicBrainz query if MusicBrainz wasn't returning 503.
     if mb_error.is_none() {
         match run_mb_recording_query(&client, &state.mb_rate_gate, &free_query).await {
-            Ok(hits) if !hits.is_empty() => return Ok(hits),
-            Ok(_) => {}
+            Ok(hits) => {
+                state
+                    .network_governor
+                    .record_transfer(&mb_host, "tag lookup", 1024);
+                if !hits.is_empty() {
+                    return Ok(hits);
+                }
+            }
             Err(e) => mb_error = Some(e),
         }
     }
 
     // Fallback: When MusicBrainz is overloaded (HTTP 503) or returns zero hits, query iTunes -> Deezer.
-    if let Ok(itunes_hits) = run_itunes_fallback_query(&client, &free_query).await {
-        if !itunes_hits.is_empty() {
-            return Ok(itunes_hits);
+    if state
+        .network_governor
+        .authorize_url(None, "https://itunes.apple.com/search", "tag lookup")
+        .is_ok()
+    {
+        if let Ok(itunes_hits) = run_itunes_fallback_query(&client, &free_query).await {
+            state
+                .network_governor
+                .record_transfer("itunes.apple.com", "tag lookup", 1024);
+            if !itunes_hits.is_empty() {
+                return Ok(itunes_hits);
+            }
         }
     }
-    if let Ok(deezer_hits) = run_deezer_fallback_query(&client, &free_query).await {
-        if !deezer_hits.is_empty() {
-            return Ok(deezer_hits);
+    if state
+        .network_governor
+        .authorize_url(None, "https://api.deezer.com/search", "tag lookup")
+        .is_ok()
+    {
+        if let Ok(deezer_hits) = run_deezer_fallback_query(&client, &free_query).await {
+            state
+                .network_governor
+                .record_transfer("api.deezer.com", "tag lookup", 1024);
+            if !deezer_hits.is_empty() {
+                return Ok(deezer_hits);
+            }
         }
     }
 
@@ -2367,12 +2476,21 @@ async fn cmd_fetch_musicbrainz_cover(
 
     let mut found_bytes: Option<Vec<u8>> = None;
     for url in urls {
+        let Ok(host) = state
+            .network_governor
+            .authorize_url(None, &url, "cover lookup")
+        else {
+            continue;
+        };
         let Ok(resp) = client.get(&url).send().await else {
             continue;
         };
         if resp.status().is_success() {
             if let Ok(bytes) = resp.bytes().await {
                 if !bytes.is_empty() {
+                    state
+                        .network_governor
+                        .record_transfer(&host, "cover lookup", bytes.len() as u64);
                     found_bytes = Some(bytes.to_vec());
                     break;
                 }
@@ -2405,6 +2523,551 @@ async fn cmd_fetch_musicbrainz_cover(
         cover_hash,
         image_path: staging_path.to_string_lossy().into_owned(),
     }))
+}
+
+const RADIO_USER_AGENT: &str = "tonedeaf/1.3.0 (https://github.com/somewherefm/tonedeaf)";
+
+fn read_plugin_enabled_map(conn: &Connection) -> HashMap<String, bool> {
+    get_setting(conn, "plugin_enabled_map")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<HashMap<String, bool>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn is_plugin_enabled(conn: &Connection, plugin_id: &str) -> bool {
+    *read_plugin_enabled_map(conn)
+        .get(plugin_id)
+        .unwrap_or(&false)
+}
+
+fn build_radio_payload(state: &AppState) -> RadioStatePayload {
+    let live = state.audio.live_stream_state();
+    let rs = state.radio_session.lock().ok();
+    match rs {
+        Some(g) => RadioStatePayload {
+            active: g.active_station.is_some() || live.active,
+            stream_state: live.state,
+            station: g.active_station.clone(),
+            stream_title: live.stream_title,
+            error: live.error,
+            reconnect_attempt: live.reconnect_attempt,
+            resume_snapshot: g.saved_local.clone(),
+        },
+        None => RadioStatePayload {
+            active: live.active,
+            stream_state: live.state,
+            station: None,
+            stream_title: live.stream_title,
+            error: live.error,
+            reconnect_attempt: live.reconnect_attempt,
+            resume_snapshot: None,
+        },
+    }
+}
+
+fn stop_radio_session_inner(app: &AppHandle, state: &AppState) {
+    let _ = state.audio.stop();
+    if let Ok(mut rs) = state.radio_session.lock() {
+        rs.active_station = None;
+        rs.last_logged_bytes = 0;
+        rs.last_emitted_title = None;
+        rs.last_emitted_state = "idle".to_string();
+        rs.last_emitted_attempt = 0;
+    }
+    let _ = state.smtc.set_playback_status(PlaybackStatus::Stopped);
+    state.taskbar.set_status(PlaybackStatus::Stopped);
+    let _ = app.emit("radio:state", build_radio_payload(state));
+}
+
+async fn resolve_radio_browser_mirrors(state: &AppState) -> Vec<String> {
+    let mut mirrors = Vec::new();
+    // Try resolving all.api.radio-browser.info mirrors via the Radio-Browser servers endpoint,
+    // falling back to known public Radio-Browser mirrors.
+    if state
+        .network_governor
+        .authorize_url(
+            Some(ONLINE_RADIO_PLUGIN_ID),
+            "https://all.api.radio-browser.info/json/servers",
+            "radio mirror lookup",
+        )
+        .is_ok()
+    {
+        if let Ok(client) = reqwest::Client::builder()
+            .user_agent(RADIO_USER_AGENT)
+            .timeout(Duration::from_secs(5))
+            .build()
+        {
+            if let Ok(resp) = client
+                .get("https://all.api.radio-browser.info/json/servers")
+                .send()
+                .await
+            {
+                let bytes = resp.content_length().unwrap_or(512);
+                state.network_governor.record_transfer(
+                    "all.api.radio-browser.info",
+                    "radio mirror lookup",
+                    bytes,
+                );
+                if resp.status().is_success() {
+                    if let Ok(list) = resp.json::<Vec<serde_json::Value>>().await {
+                        for item in list.into_iter().take(6) {
+                            if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                                let clean = name.trim();
+                                if !clean.is_empty() {
+                                    mirrors.push(format!("https://{clean}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for fallback in [
+        "https://de1.api.radio-browser.info",
+        "https://nl1.api.radio-browser.info",
+        "https://at1.api.radio-browser.info",
+    ] {
+        let s = fallback.to_string();
+        if !mirrors.contains(&s) {
+            mirrors.push(s);
+        }
+    }
+    mirrors
+}
+
+#[tauri::command]
+fn cmd_get_network_settings(state: State<'_, AppState>) -> NetworkSettingsSnapshot {
+    state.network_governor.snapshot()
+}
+
+#[tauri::command]
+fn cmd_set_offline_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<NetworkSettingsSnapshot, String> {
+    state.network_governor.set_offline(enabled);
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        set_setting(&conn, "offline_mode", if enabled { "true" } else { "false" })
+            .map_err(|e| e.to_string())?;
+    }
+    if enabled {
+        let radio_running = state
+            .radio_session
+            .lock()
+            .map(|r| r.active_station.is_some())
+            .unwrap_or(false)
+            || state.audio.live_stream_state().active;
+        if radio_running {
+            stop_radio_session_inner(&app, &state);
+        }
+    }
+    Ok(state.network_governor.snapshot())
+}
+
+#[tauri::command]
+fn cmd_set_plugin_host_allowlist(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    hosts: Vec<String>,
+) -> Result<NetworkSettingsSnapshot, String> {
+    state.network_governor.set_plugin_allowlist(&plugin_id, hosts);
+    let snap = state.network_governor.snapshot();
+    let json = serde_json::to_string(&snap.plugin_allowlists).map_err(|e| e.to_string())?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    set_setting(&conn, "plugin_host_allowlists", &json).map_err(|e| e.to_string())?;
+    Ok(snap)
+}
+
+#[tauri::command]
+fn cmd_get_network_log(state: State<'_, AppState>) -> Vec<NetworkLogEntry> {
+    state.network_governor.list_log()
+}
+
+#[tauri::command]
+fn cmd_clear_network_log(state: State<'_, AppState>) {
+    state.network_governor.clear_log();
+}
+
+#[tauri::command]
+fn cmd_list_plugins(state: State<'_, AppState>) -> Result<Vec<PluginDescriptor>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let map = read_plugin_enabled_map(&conn);
+    Ok(builtin_plugins(&map))
+}
+
+#[tauri::command]
+fn cmd_set_plugin_enabled(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    plugin_id: String,
+    enabled: bool,
+) -> Result<Vec<PluginDescriptor>, String> {
+    let mut map = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        read_plugin_enabled_map(&conn)
+    };
+    map.insert(plugin_id.clone(), enabled);
+    let json = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        set_setting(&conn, "plugin_enabled_map", &json).map_err(|e| e.to_string())?;
+    }
+    if plugin_id == ONLINE_RADIO_PLUGIN_ID && !enabled {
+        let radio_running = state
+            .radio_session
+            .lock()
+            .map(|r| r.active_station.is_some())
+            .unwrap_or(false)
+            || state.audio.live_stream_state().active;
+        if radio_running {
+            stop_radio_session_inner(&app, &state);
+        }
+    }
+    Ok(builtin_plugins(&map))
+}
+
+#[tauri::command]
+async fn cmd_radio_search(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    tag: Option<String>,
+    country: Option<String>,
+    mode: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<RadioStation>, String> {
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        if !is_plugin_enabled(&conn, ONLINE_RADIO_PLUGIN_ID) {
+            return Err("Online Radio plugin is disabled in Settings -> Plugins.".to_string());
+        }
+    }
+
+    let mirrors = resolve_radio_browser_mirrors(&state).await;
+    let client = reqwest::Client::builder()
+        .user_agent(RADIO_USER_AGENT)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let q_str = query.unwrap_or_default().trim().to_string();
+    let tag_str = tag.unwrap_or_default().trim().to_string();
+    let country_str = country.unwrap_or_default().trim().to_string();
+    let limit_str = limit.unwrap_or(60).clamp(1, 100).to_string();
+    let mode_str = mode.unwrap_or_else(|| "topvote".to_string());
+
+    let has_filter = !q_str.is_empty() || !tag_str.is_empty() || !country_str.is_empty();
+    let endpoint_path = if has_filter {
+        "/json/stations/search"
+    } else if mode_str == "topclick" {
+        "/json/stations/topclick"
+    } else {
+        "/json/stations/topvote"
+    };
+
+    let mut last_err = "No Radio-Browser mirrors reachable".to_string();
+    for base in mirrors {
+        let url = format!("{base}{endpoint_path}");
+        let host = match state.network_governor.authorize_url(
+            Some(ONLINE_RADIO_PLUGIN_ID),
+            &url,
+            "radio search",
+        ) {
+            Ok(h) => h,
+            Err(e) => return Err(e.to_string()),
+        };
+
+        let mut req = client.get(&url).query(&[
+            ("hidebroken", "true"),
+            ("lastcheckok", "1"),
+            ("limit", limit_str.as_str()),
+        ]);
+        if has_filter {
+            req = req.query(&[("order", "votes"), ("reverse", "true")]);
+            if !q_str.is_empty() {
+                req = req.query(&[("name", q_str.as_str())]);
+            }
+            if !tag_str.is_empty() {
+                req = req.query(&[("tag", tag_str.as_str())]);
+            }
+            if !country_str.is_empty() {
+                req = req.query(&[("country", country_str.as_str())]);
+            }
+        }
+
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+                state
+                    .network_governor
+                    .record_transfer(&host, "radio search", bytes.len() as u64);
+                let stations: Vec<RadioStation> =
+                    serde_json::from_slice::<Vec<RadioStation>>(&bytes)
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .filter(|s| {
+                            let u = s.url_resolved.to_ascii_lowercase();
+                            let c = s.codec.to_ascii_lowercase();
+                            !u.contains(".m3u8") && !c.contains("hls")
+                        })
+                        .collect();
+                return Ok(stations);
+            }
+            Ok(resp) => {
+                last_err = format!("Radio-Browser returned HTTP {}", resp.status());
+            }
+            Err(e) => {
+                last_err = format!("Radio-Browser error: {e}");
+            }
+        }
+    }
+
+    Err(last_err)
+}
+
+#[derive(Deserialize)]
+struct RadioClickUrlResponse {
+    ok: Option<bool>,
+    url: Option<String>,
+}
+
+#[tauri::command]
+async fn cmd_radio_play_station(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    station: RadioStation,
+) -> Result<RadioStatePayload, String> {
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        if !is_plugin_enabled(&conn, ONLINE_RADIO_PLUGIN_ID) {
+            return Err("Online Radio plugin is disabled in Settings -> Plugins.".to_string());
+        }
+    }
+    if state.network_governor.is_offline() {
+        return Err("Offline Mode is enabled in Settings -> Network.".to_string());
+    }
+
+    // Re-resolve stream URL at play time via /json/url/{stationuuid} (also registers click).
+    let mirrors = resolve_radio_browser_mirrors(&state).await;
+    let client = reqwest::Client::builder()
+        .user_agent(RADIO_USER_AGENT)
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut resolved_url: Option<String> = None;
+    let mut explicitly_unavailable = false;
+    for base in mirrors {
+        let click_url = format!("{base}/json/url/{}", station.stationuuid);
+        let Ok(host) = state.network_governor.authorize_url(
+            Some(ONLINE_RADIO_PLUGIN_ID),
+            &click_url,
+            "radio stream resolve",
+        ) else {
+            return Err("Offline Mode or host allowlist blocked station lookup.".to_string());
+        };
+        if let Ok(resp) = client.get(&click_url).send().await {
+            let approx = resp.content_length().unwrap_or(256);
+            state
+                .network_governor
+                .record_transfer(&host, "radio stream resolve", approx);
+            if resp.status().as_u16() == 404 {
+                explicitly_unavailable = true;
+                break;
+            }
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<RadioClickUrlResponse>().await {
+                    if body.ok == Some(false) {
+                        explicitly_unavailable = true;
+                        break;
+                    }
+                    if let Some(u) = body.url.filter(|s| !s.trim().is_empty()) {
+                        resolved_url = Some(u);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let final_url = match resolved_url {
+        Some(u) => u,
+        None if explicitly_unavailable => {
+            if let Ok(conn) = state.db.lock() {
+                let _ = mark_radio_favourite_unavailable(&conn, &station.stationuuid, true);
+            }
+            return Err("Station is no longer available on Radio-Browser.".to_string());
+        }
+        None => {
+            if station.url_resolved.trim().is_empty() {
+                if let Ok(conn) = state.db.lock() {
+                    let _ = mark_radio_favourite_unavailable(&conn, &station.stationuuid, true);
+                }
+                return Err("Station stream URL could not be resolved.".to_string());
+            }
+            station.url_resolved.clone()
+        }
+    };
+
+    let stream_host = state
+        .network_governor
+        .authorize_url(Some(ONLINE_RADIO_PLUGIN_ID), &final_url, "radio stream")
+        .map_err(|e| e.to_string())?;
+
+    // Save local playback resume snapshot if a local track is loaded and not already in radio mode
+    let already_in_radio = state
+        .radio_session
+        .lock()
+        .map(|r| r.active_station.is_some())
+        .unwrap_or(false);
+    if !already_in_radio {
+        let local_snap = state.audio.state();
+        let current = state
+            .current_track
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(track) = current {
+            let pos = if local_snap.status == PlaybackStatus::Stopped {
+                state.restored_position_ms.load(Ordering::Acquire)
+            } else {
+                local_snap.position_ms
+            };
+            if let Ok(conn) = state.db.lock() {
+                let _ = save_playback_position(&conn, pos);
+            }
+            if let Ok(mut rs) = state.radio_session.lock() {
+                rs.saved_local = Some(LocalResumeSnapshot {
+                    track_id: track.id,
+                    title: track.title,
+                    artist: track.artist,
+                    album: track.album,
+                    position_ms: pos,
+                });
+            }
+        }
+    }
+
+    state.explicit_stop.store(true, Ordering::Release);
+    state
+        .audio
+        .play_live_stream(&final_url, RADIO_USER_AGENT)
+        .map_err(|e| e.to_string())?;
+    state.network_governor.record_transfer(&stream_host, "radio stream", 0);
+
+    if let Ok(conn) = state.db.lock() {
+        let _ = mark_radio_favourite_unavailable(&conn, &station.stationuuid, false);
+        let _ = record_radio_history(
+            &conn,
+            &station.stationuuid,
+            &station.name,
+            &station.country,
+            &station.tags,
+            None,
+        );
+    }
+
+    if let Ok(mut rs) = state.radio_session.lock() {
+        rs.active_station = Some(station.clone());
+        rs.last_logged_bytes = 0;
+        rs.last_emitted_title = None;
+        rs.last_emitted_state = "connecting".to_string();
+        rs.last_emitted_attempt = 0;
+    }
+
+    let _ = state.smtc.update_metadata(&MediaMetadataSnapshot {
+        title: station.name.clone(),
+        artist: "Live Radio".to_string(),
+        album: if station.country.is_empty() {
+            "Radio-Browser.info".to_string()
+        } else {
+            station.country.clone()
+        },
+        duration_ms: 0,
+        cover_uri: None,
+    });
+    let _ = state.smtc.set_playback_status(PlaybackStatus::Playing);
+    state.taskbar.set_status(PlaybackStatus::Playing);
+
+    let payload = build_radio_payload(&state);
+    let _ = app.emit("radio:state", payload.clone());
+    Ok(payload)
+}
+
+#[tauri::command]
+fn cmd_radio_stop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<RadioStatePayload, String> {
+    stop_radio_session_inner(&app, &state);
+    Ok(build_radio_payload(&state))
+}
+
+#[tauri::command]
+fn cmd_radio_dismiss_resume(state: State<'_, AppState>) {
+    if let Ok(mut rs) = state.radio_session.lock() {
+        rs.saved_local = None;
+    }
+}
+
+#[tauri::command]
+fn cmd_radio_get_state(state: State<'_, AppState>) -> RadioStatePayload {
+    build_radio_payload(&state)
+}
+
+#[tauri::command]
+fn cmd_radio_list_favourites(state: State<'_, AppState>) -> Result<Vec<RadioFavourite>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    list_radio_favourites(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_radio_toggle_favourite(
+    state: State<'_, AppState>,
+    station: RadioStation,
+) -> Result<bool, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let existing = list_radio_favourites(&conn)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .any(|f| f.stationuuid == station.stationuuid);
+    if existing {
+        remove_radio_favourite(&conn, &station.stationuuid).map_err(|e| e.to_string())?;
+        Ok(false)
+    } else {
+        upsert_radio_favourite(
+            &conn,
+            &RadioFavourite {
+                stationuuid: station.stationuuid,
+                name: station.name,
+                country: station.country,
+                tags: station.tags,
+                favicon: station.favicon,
+                last_url: station.url_resolved,
+                bitrate: station.bitrate,
+                codec: station.codec,
+                unavailable: false,
+                added_at: 0,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+fn cmd_radio_list_history(state: State<'_, AppState>) -> Result<Vec<RadioHistoryEntry>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    list_radio_history(&conn, 100).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_radio_clear_history(state: State<'_, AppState>) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    clear_radio_history(&conn).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2444,6 +3107,16 @@ fn cmd_player_play_track(
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "track not found".to_string())?
     };
+
+    if let Ok(mut rs) = state.radio_session.lock() {
+        let was_active = rs.active_station.is_some() || rs.saved_local.is_some();
+        rs.active_station = None;
+        rs.saved_local = None;
+        if was_active {
+            drop(rs);
+            let _ = app.emit("radio:state", build_radio_payload(&state));
+        }
+    }
 
     {
         let mut q = state.queue.lock().map_err(|e| e.to_string())?;
@@ -2500,6 +3173,16 @@ fn cmd_player_play_tracks(
     };
     if tracks.is_empty() {
         return Err("no playable tracks provided".into());
+    }
+
+    if let Ok(mut rs) = state.radio_session.lock() {
+        let was_active = rs.active_station.is_some() || rs.saved_local.is_some();
+        rs.active_station = None;
+        rs.saved_local = None;
+        if was_active {
+            drop(rs);
+            let _ = app.emit("radio:state", build_radio_payload(&state));
+        }
     }
 
     let first = {
@@ -3027,6 +3710,16 @@ fn cmd_queue_play_next(
             .ok_or_else(|| "track not found".to_string())?
     };
 
+    if let Ok(mut rs) = state.radio_session.lock() {
+        let was_active = rs.active_station.is_some() || rs.saved_local.is_some();
+        rs.active_station = None;
+        rs.saved_local = None;
+        if was_active {
+            drop(rs);
+            let _ = app.emit("radio:state", build_radio_payload(&state));
+        }
+    }
+
     let should_autoplay = {
         let q = state.queue.lock().map_err(|e| e.to_string())?;
         q.items.is_empty()
@@ -3073,6 +3766,16 @@ fn cmd_queue_add(
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "track not found".to_string())?
     };
+
+    if let Ok(mut rs) = state.radio_session.lock() {
+        let was_active = rs.active_station.is_some() || rs.saved_local.is_some();
+        rs.active_station = None;
+        rs.saved_local = None;
+        if was_active {
+            drop(rs);
+            let _ = app.emit("radio:state", build_radio_payload(&state));
+        }
+    }
 
     let should_autoplay = {
         let q = state.queue.lock().map_err(|e| e.to_string())?;
@@ -3350,6 +4053,24 @@ pub fn run() {
             let cold_open_files: Vec<String> = std::env::args().skip(1).collect();
             let pending_open_files = Arc::new(Mutex::new(cold_open_files));
             let mb_rate_gate = Arc::new(tokio::sync::Mutex::new(None));
+            let offline_mode = {
+                let conn = db_arc.lock().map_err(|e| e.to_string())?;
+                read_bool_setting(&conn, "offline_mode", false)
+            };
+            let allowlists = {
+                let conn = db_arc.lock().map_err(|e| e.to_string())?;
+                let mut map = default_plugin_allowlists();
+                if let Ok(Some(raw)) = get_setting(&conn, "plugin_host_allowlists") {
+                    if let Ok(saved) = serde_json::from_str::<HashMap<String, Vec<String>>>(&raw) {
+                        for (k, v) in saved {
+                            map.insert(k, v);
+                        }
+                    }
+                }
+                map
+            };
+            let network_governor = Arc::new(NetworkGovernor::new(offline_mode, allowlists));
+            let radio_session = Arc::new(Mutex::new(RadioSessionState::default()));
 
             let state = AppState {
                 db: Arc::clone(&db_arc),
@@ -3378,6 +4099,8 @@ pub fn run() {
                 pending_tag_writes: Arc::clone(&pending_tag_writes),
                 pending_open_files,
                 mb_rate_gate,
+                network_governor: Arc::clone(&network_governor),
+                radio_session: Arc::clone(&radio_session),
             };
             app.manage(state);
 
@@ -3629,6 +4352,83 @@ pub fn run() {
                         }
 
                         let snap = audio.state();
+                        let live_snap = audio.live_stream_state();
+                        let radio_active = radio_session
+                            .lock()
+                            .map(|r| r.active_station.is_some())
+                            .unwrap_or(false)
+                            || live_snap.active;
+
+                        if radio_active {
+                            let mut emit_radio = false;
+                            if let Ok(mut rs) = radio_session.lock() {
+                                if live_snap.bytes_read > rs.last_logged_bytes {
+                                    let delta = live_snap.bytes_read - rs.last_logged_bytes;
+                                    rs.last_logged_bytes = live_snap.bytes_read;
+                                    if let Some(ref host) = live_snap.host {
+                                        network_governor.record_transfer(
+                                            host,
+                                            "radio stream",
+                                            delta,
+                                        );
+                                    }
+                                }
+                                if live_snap.stream_title != rs.last_emitted_title {
+                                    rs.last_emitted_title = live_snap.stream_title.clone();
+                                    emit_radio = true;
+                                    if let Some(ref stn) = rs.active_station {
+                                        let meta = MediaMetadataSnapshot {
+                                            title: live_snap
+                                                .stream_title
+                                                .clone()
+                                                .unwrap_or_else(|| stn.name.clone()),
+                                            artist: stn.name.clone(),
+                                            album: if stn.country.is_empty() {
+                                                "Live Radio".to_string()
+                                            } else {
+                                                stn.country.clone()
+                                            },
+                                            duration_ms: 0,
+                                            cover_uri: None,
+                                        };
+                                        let _ = smtc_loop.update_metadata(&meta);
+                                    }
+                                }
+                                if live_snap.state != rs.last_emitted_state
+                                    || live_snap.reconnect_attempt != rs.last_emitted_attempt
+                                {
+                                    rs.last_emitted_state = live_snap.state.clone();
+                                    rs.last_emitted_attempt = live_snap.reconnect_attempt;
+                                    emit_radio = true;
+                                }
+                                if live_snap.state == "error" && rs.active_station.is_some() {
+                                    emit_radio = true;
+                                }
+                            }
+                            if snap.status != last_status {
+                                last_status = snap.status;
+                                let _ = smtc_loop.set_playback_status(snap.status);
+                                taskbar_loop.set_status(snap.status);
+                                emit_radio = true;
+                            }
+                            if emit_radio {
+                                if let Ok(rs) = radio_session.lock() {
+                                    let _ = playback_handle.emit(
+                                        "radio:state",
+                                        RadioStatePayload {
+                                            active: rs.active_station.is_some() || live_snap.active,
+                                            stream_state: live_snap.state.clone(),
+                                            station: rs.active_station.clone(),
+                                            stream_title: live_snap.stream_title.clone(),
+                                            error: live_snap.error.clone(),
+                                            reconnect_attempt: live_snap.reconnect_attempt,
+                                            resume_snapshot: rs.saved_local.clone(),
+                                        },
+                                    );
+                                }
+                            }
+                            continue;
+                        }
 
                         if last_status == PlaybackStatus::Playing
                             && snap.status == PlaybackStatus::Stopped
@@ -3861,6 +4661,22 @@ pub fn run() {
             cmd_queue_remove,
             cmd_queue_move,
             cmd_queue_clear,
+            cmd_get_network_settings,
+            cmd_set_offline_mode,
+            cmd_set_plugin_host_allowlist,
+            cmd_get_network_log,
+            cmd_clear_network_log,
+            cmd_list_plugins,
+            cmd_set_plugin_enabled,
+            cmd_radio_search,
+            cmd_radio_play_station,
+            cmd_radio_stop,
+            cmd_radio_dismiss_resume,
+            cmd_radio_get_state,
+            cmd_radio_list_favourites,
+            cmd_radio_toggle_favourite,
+            cmd_radio_list_history,
+            cmd_radio_clear_history,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

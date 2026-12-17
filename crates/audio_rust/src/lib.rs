@@ -1,6 +1,7 @@
 mod decoder;
 mod dsp;
 pub mod loudness;
+pub mod stream;
 pub mod wsola;
 
 pub use loudness::analyze_track_loudness;
@@ -20,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tonedeaf_core::traits::{
-    AudioDeviceInfo, CoreError, PlaybackStateSnapshot, PlaybackStatus,
+    AudioDeviceInfo, CoreError, LiveStreamSnapshot, PlaybackStateSnapshot, PlaybackStatus,
 };
 use tonedeaf_core::AudioBackend;
 use wsola::StereoWsola;
@@ -42,6 +43,7 @@ struct TrackMetaEntry {
 
 enum EngineCommand {
     PlayUri { uri: String, gen_id: u64, seq: u64 },
+    PlayLiveStream { url: String, user_agent: String, gen_id: u64, seq: u64 },
     QueueNext { uri: Option<String> },
     Pause,
     Resume,
@@ -73,9 +75,53 @@ struct SharedAudioState {
     eof_reached: AtomicBool,
     device_lost: AtomicBool,
     track_meta_queue: Mutex<VecDeque<TrackMetaEntry>>,
+    live_mode: AtomicBool,
+    live_underrun: AtomicBool,
+    live_bytes_read: Arc<AtomicU64>,
+    live_reconnect_attempt: AtomicU32,
+    live_state: Mutex<String>,
+    live_stream_title: Arc<Mutex<Option<String>>>,
+    live_error: Mutex<Option<String>>,
+    live_host: Mutex<Option<String>>,
+    live_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl SharedAudioState {
+    fn cancel_live_reader(&self) {
+        if let Ok(mut guard) = self.live_cancel.lock() {
+            if let Some(flag) = guard.take() {
+                flag.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    fn reset_live_meta(&self) {
+        self.live_mode.store(false, Ordering::Release);
+        self.live_underrun.store(false, Ordering::Release);
+        self.live_bytes_read.store(0, Ordering::Release);
+        self.live_reconnect_attempt.store(0, Ordering::Release);
+        if let Ok(mut s) = self.live_state.lock() {
+            *s = "idle".to_string();
+        }
+        if let Ok(mut t) = self.live_stream_title.lock() {
+            *t = None;
+        }
+        if let Ok(mut e) = self.live_error.lock() {
+            *e = None;
+        }
+        if let Ok(mut h) = self.live_host.lock() {
+            *h = None;
+        }
+    }
+
+    fn set_live_state(&self, state: &str, err: Option<String>) {
+        if let Ok(mut s) = self.live_state.lock() {
+            *s = state.to_string();
+        }
+        if let Ok(mut e) = self.live_error.lock() {
+            *e = err;
+        }
+    }
     fn status_enum(&self) -> PlaybackStatus {
         match self.status.load(Ordering::Acquire) {
             1 => PlaybackStatus::Playing,
@@ -166,6 +212,15 @@ impl RustAudioEngine {
             eof_reached: AtomicBool::new(false),
             device_lost: AtomicBool::new(false),
             track_meta_queue: Mutex::new(VecDeque::new()),
+            live_mode: AtomicBool::new(false),
+            live_underrun: AtomicBool::new(false),
+            live_bytes_read: Arc::new(AtomicU64::new(0)),
+            live_reconnect_attempt: AtomicU32::new(0),
+            live_state: Mutex::new("idle".to_string()),
+            live_stream_title: Arc::new(Mutex::new(None)),
+            live_error: Mutex::new(None),
+            live_host: Mutex::new(None),
+            live_cancel: Mutex::new(None),
         });
 
         let shared_clone = Arc::clone(&shared);
@@ -198,6 +253,8 @@ impl Drop for RustAudioEngine {
 
 impl AudioBackend for RustAudioEngine {
     fn play_uri(&self, uri: &str) -> Result<(), CoreError> {
+        self.shared.cancel_live_reader();
+        self.shared.reset_live_meta();
         let gen_id = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let seq = self.shared.next_track_seq.fetch_add(1, Ordering::AcqRel) + 1;
         self.shared.playing_track_seq.store(seq, Ordering::Release);
@@ -215,7 +272,66 @@ impl AudioBackend for RustAudioEngine {
             .map_err(|e| CoreError::Audio(format!("audio command channel closed: {e}")))
     }
 
+    fn play_live_stream(&self, url: &str, user_agent: &str) -> Result<(), CoreError> {
+        self.shared.cancel_live_reader();
+        self.shared.reset_live_meta();
+        let gen_id = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let seq = self.shared.next_track_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        self.shared.playing_track_seq.store(seq, Ordering::Release);
+        self.shared.clear_and_set_track_meta(seq, url.to_string(), 0);
+        self.shared.played_frames.store(0, Ordering::Release);
+        self.shared.played_ms_fp.store(0, Ordering::Release);
+        self.shared.eof_reached.store(false, Ordering::Release);
+        self.shared
+            .active_rg_bits
+            .store(1.0f32.to_bits(), Ordering::Release);
+        self.shared.live_mode.store(true, Ordering::Release);
+        self.shared.set_live_state("connecting", None);
+        self.shared.set_status(PlaybackStatus::Playing);
+        self.tx
+            .send(EngineCommand::PlayLiveStream {
+                url: url.to_string(),
+                user_agent: user_agent.to_string(),
+                gen_id,
+                seq,
+            })
+            .map_err(|e| CoreError::Audio(format!("audio command channel closed: {e}")))
+    }
+
+    fn live_stream_state(&self) -> LiveStreamSnapshot {
+        let active = self.shared.live_mode.load(Ordering::Acquire);
+        let mut state = self
+            .shared
+            .live_state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| "idle".to_string());
+        if active && state == "playing" && self.shared.live_underrun.load(Ordering::Acquire) {
+            state = "buffering".to_string();
+        }
+        let stream_title = self
+            .shared
+            .live_stream_title
+            .lock()
+            .ok()
+            .and_then(|t| t.clone());
+        let error = self.shared.live_error.lock().ok().and_then(|e| e.clone());
+        let host = self.shared.live_host.lock().ok().and_then(|h| h.clone());
+        LiveStreamSnapshot {
+            active,
+            state,
+            stream_title,
+            error,
+            reconnect_attempt: self.shared.live_reconnect_attempt.load(Ordering::Acquire),
+            bytes_read: self.shared.live_bytes_read.load(Ordering::Acquire),
+            host,
+        }
+    }
+
     fn queue_next_uri(&self, uri: Option<&str>) -> Result<(), CoreError> {
+        if self.shared.live_mode.load(Ordering::Acquire) {
+            return Ok(());
+        }
         self.tx
             .send(EngineCommand::QueueNext {
                 uri: uri.map(str::to_string),
@@ -240,6 +356,8 @@ impl AudioBackend for RustAudioEngine {
     }
 
     fn stop(&self) -> Result<(), CoreError> {
+        self.shared.cancel_live_reader();
+        self.shared.reset_live_meta();
         let gen_id = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.shared.set_status(PlaybackStatus::Stopped);
         self.shared.played_frames.store(0, Ordering::Release);
@@ -252,6 +370,9 @@ impl AudioBackend for RustAudioEngine {
     }
 
     fn seek_ms(&self, position_ms: u64) -> Result<(), CoreError> {
+        if self.shared.live_mode.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let gen_id = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let sr = self.shared.device_sample_rate.load(Ordering::Acquire).max(1) as u64;
         let target_frames = (position_ms * sr) / 1000;
@@ -279,6 +400,12 @@ impl AudioBackend for RustAudioEngine {
     }
 
     fn set_replaygain_db(&self, gain_db: f32, peak: Option<f32>) -> Result<(), CoreError> {
+        if self.shared.live_mode.load(Ordering::Acquire) {
+            self.shared
+                .active_rg_bits
+                .store(1.0f32.to_bits(), Ordering::Release);
+            return Ok(());
+        }
         let linear = compute_replaygain_linear(gain_db, peak);
         self.shared
             .active_rg_bits
@@ -316,6 +443,9 @@ impl AudioBackend for RustAudioEngine {
     }
 
     fn set_playback_speed(&self, speed: f32) -> Result<(), CoreError> {
+        if self.shared.live_mode.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let clamped = speed.clamp(0.5, 2.0);
         self.shared
             .playback_speed_bits
@@ -423,7 +553,8 @@ fn build_cpal_output(
         shared.played_frames.store(scaled, Ordering::Release);
     }
 
-    let ring_capacity = (sample_rate as usize) * 2;
+    let ring_capacity = (sample_rate as usize) * 3;
+    let rebuffer_min = (sample_rate as usize) / 2;
     let (producer, mut consumer) = rtrb::RingBuffer::<StereoFrame>::new(ring_capacity);
 
     let err_shared = Arc::clone(&shared);
@@ -440,6 +571,7 @@ fn build_cpal_output(
     let mut cb_track_seq = shared.playing_track_seq.load(Ordering::Acquire);
     let mut eq = StereoEqualizer::new(sample_rate);
     let mut last_eq_gen = 0u64;
+    let mut live_rebuffering = false;
 
     let stream = match default_cfg.sample_format() {
         SampleFormat::F32 => device.build_output_stream(
@@ -457,6 +589,8 @@ fn build_cpal_output(
                     &mut cb_track_seq,
                     &mut eq,
                     &mut last_eq_gen,
+                    &mut live_rebuffering,
+                    rebuffer_min,
                 );
             },
             err_fn,
@@ -478,6 +612,8 @@ fn build_cpal_output(
                     &mut cb_track_seq,
                     &mut eq,
                     &mut last_eq_gen,
+                    &mut live_rebuffering,
+                    rebuffer_min,
                 );
                 for (dst, src) in data.iter_mut().zip(f32_buf.iter()) {
                     *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
@@ -519,6 +655,8 @@ fn fill_output_f32(
     cb_track_seq: &mut u64,
     eq: &mut StereoEqualizer,
     last_eq_gen: &mut u64,
+    live_rebuffering: &mut bool,
+    rebuffer_min: usize,
 ) {
     let eq_gen = shared.eq_generation.load(Ordering::Acquire);
     if eq_gen != *last_eq_gen {
@@ -534,6 +672,7 @@ fn fill_output_f32(
     if active_gen != *last_gen {
         *last_gen = active_gen;
         *current_gain = 0.0;
+        *live_rebuffering = false;
         *current_rg = f32::from_bits(shared.active_rg_bits.load(Ordering::Acquire));
         *cb_track_seq = shared.playing_track_seq.load(Ordering::Acquire);
         while let Ok(peek) = consumer.peek() {
@@ -572,7 +711,17 @@ fn fill_output_f32(
             *current_rg = (*current_rg - ramp_step).max(target_rg);
         }
 
-        let should_pull = status == PlaybackStatus::Playing || *current_gain > 0.0005;
+        let is_live = shared.live_mode.load(Ordering::Acquire);
+        if is_live && *live_rebuffering {
+            if consumer.slots() >= rebuffer_min {
+                *live_rebuffering = false;
+                shared.live_underrun.store(false, Ordering::Release);
+            }
+        }
+
+        let should_pull =
+            (status == PlaybackStatus::Playing || *current_gain > 0.0005)
+                && !(is_live && *live_rebuffering);
         let sample = if should_pull {
             let mut popped = None;
             while let Ok(frame) = consumer.pop() {
@@ -582,6 +731,7 @@ fn fill_output_f32(
                 }
             }
             if let Some(frame) = popped {
+                shared.live_underrun.store(false, Ordering::Release);
                 if frame.track_seq != *cb_track_seq {
                     // Gapless handoff: promote pre-staged ReplayGain for Track B
                     *cb_track_seq = frame.track_seq;
@@ -606,6 +756,10 @@ fn fill_output_f32(
                     soft_limit(eq_r * *current_gain),
                 ]
             } else {
+                if status == PlaybackStatus::Playing && is_live {
+                    *live_rebuffering = true;
+                    shared.live_underrun.store(true, Ordering::Release);
+                }
                 [0.0, 0.0]
             }
         } else {
@@ -639,6 +793,7 @@ fn fill_output_f32(
     }
 
     if status == PlaybackStatus::Playing
+        && !shared.live_mode.load(Ordering::Acquire)
         && shared.eof_reached.load(Ordering::Acquire)
         && consumer.slots() == 0
     {
@@ -753,11 +908,43 @@ struct CrossfadeState {
     b_buf: Vec<[f32; 2]>,
 }
 
+fn open_live_decoder(
+    url: &str,
+    user_agent: &str,
+    out_sr: u32,
+    shared: &Arc<SharedAudioState>,
+) -> Result<(OpenedDecoder, Option<ResamplerState>), CoreError> {
+    shared.cancel_live_reader();
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut guard) = shared.live_cancel.lock() {
+        *guard = Some(Arc::clone(&cancel));
+    }
+    shared.set_live_state("buffering", None);
+    let opened = stream::open_live_stream(
+        url,
+        user_agent,
+        Arc::clone(&shared.live_stream_title),
+        Arc::clone(&shared.live_bytes_read),
+        cancel,
+    )?;
+    if let Ok(mut h) = shared.live_host.lock() {
+        *h = Some(opened.host.clone());
+    }
+    let dec = OpenedDecoder::open_stream(Box::new(opened.source), opened.hint_ext.as_deref())?;
+    let res = if dec.sample_rate != out_sr {
+        ResamplerState::new(dec.sample_rate, out_sr).ok()
+    } else {
+        None
+    };
+    Ok((dec, res))
+}
+
 fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
     let mut selected_device: Option<String> = None;
     let mut output: Option<OutputPipeline> = None;
     let mut decoder: Option<OpenedDecoder> = None;
     let mut resampler: Option<ResamplerState> = None;
+    let mut live_stream_cfg: Option<(String, String)> = None;
     let mut wsola = StereoWsola::new();
     wsola.set_speed(f32::from_bits(
         shared.playback_speed_bits.load(Ordering::Acquire),
@@ -806,6 +993,7 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                 }
                 EngineCommand::Stop { gen_id } => {
                     active_gen = gen_id;
+                    live_stream_cfg = None;
                     decoder = None;
                     resampler = None;
                     crossfade_next = None;
@@ -834,8 +1022,12 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                 EngineCommand::PlayUri { uri, gen_id, seq } => {
                     active_gen = gen_id;
                     decode_seq = seq;
+                    live_stream_cfg = None;
                     crossfade_next = None;
                     decoded_source_frames_a = 0;
+                    wsola.set_speed(f32::from_bits(
+                        shared.playback_speed_bits.load(Ordering::Acquire),
+                    ));
                     wsola.reset();
                     ready_frames.clear();
                     pending_idx = 0;
@@ -865,6 +1057,51 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                         Err(e) => {
                             eprintln!("Audio open error: {e}");
                             decoder = None;
+                            shared.set_status(PlaybackStatus::Stopped);
+                        }
+                    }
+                }
+                EngineCommand::PlayLiveStream {
+                    url,
+                    user_agent,
+                    gen_id,
+                    seq,
+                } => {
+                    active_gen = gen_id;
+                    decode_seq = seq;
+                    live_stream_cfg = Some((url.clone(), user_agent.clone()));
+                    crossfade_next = None;
+                    decoded_source_frames_a = 0;
+                    queued_next_uri = None;
+                    wsola.set_speed(1.0);
+                    wsola.reset();
+                    ready_frames.clear();
+                    pending_idx = 0;
+
+                    if output.is_none() {
+                        match build_cpal_output(selected_device.as_deref(), Arc::clone(&shared)) {
+                            Ok(o) => output = Some(o),
+                            Err(e) => {
+                                shared.set_live_state("error", Some(format!("Audio output init error: {e}")));
+                                shared.set_status(PlaybackStatus::Stopped);
+                                live_stream_cfg = None;
+                                continue;
+                            }
+                        }
+                    }
+                    let out_sr = output.as_ref().map(|o| o.sample_rate).unwrap_or(48_000);
+                    match open_live_decoder(&url, &user_agent, out_sr, &shared) {
+                        Ok((dec, res)) => {
+                            shared.live_reconnect_attempt.store(0, Ordering::Release);
+                            shared.set_live_state("playing", None);
+                            resampler = res;
+                            decoder = Some(dec);
+                        }
+                        Err(e) => {
+                            decoder = None;
+                            resampler = None;
+                            live_stream_cfg = None;
+                            shared.set_live_state("error", Some(e.to_string()));
                             shared.set_status(PlaybackStatus::Stopped);
                         }
                     }
@@ -976,7 +1213,8 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
 
         // Check if equal-power crossfade should start now
         let cf_ms = shared.crossfade_ms.load(Ordering::Acquire);
-        if cf_ms > 0
+        if live_stream_cfg.is_none()
+            && cf_ms > 0
             && crossfade_next.is_none()
             && queued_next_uri.is_some()
             && dec.duration_ms > (cf_ms as u64) * 2
@@ -1133,6 +1371,60 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                 ready_frames.extend(wsola_out.iter().map(|&f| (decode_seq, f)));
             }
             Ok(false) => {
+                if let Some((live_url, live_ua)) = live_stream_cfg.clone() {
+                    // Never splice new bytes into old decoder state: drop decoder + resampler cleanly.
+                    decoder = None;
+                    resampler = None;
+                    shared.cancel_live_reader();
+
+                    let mut reconnected = false;
+                    let mut aborted_by_cmd = false;
+                    let mut last_err = "Live stream disconnected".to_string();
+                    let backoffs = [1u64, 2, 4, 8, 10];
+                    for (idx, secs) in backoffs.iter().enumerate() {
+                        let attempt = (idx + 1) as u32;
+                        shared.live_reconnect_attempt.store(attempt, Ordering::Release);
+                        shared.set_live_state(
+                            "reconnecting",
+                            Some(format!("Reconnecting ({attempt}/{})...", stream::MAX_RECONNECT_ATTEMPTS)),
+                        );
+                        let steps = (*secs * 10) as usize;
+                        for _ in 0..steps {
+                            if !shared.live_mode.load(Ordering::Acquire) {
+                                aborted_by_cmd = true;
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                        if aborted_by_cmd || !shared.live_mode.load(Ordering::Acquire) {
+                            aborted_by_cmd = true;
+                            break;
+                        }
+                        match open_live_decoder(&live_url, &live_ua, out_pipe.sample_rate, &shared) {
+                            Ok((new_dec, new_res)) => {
+                                decoder = Some(new_dec);
+                                resampler = new_res;
+                                shared.live_reconnect_attempt.store(0, Ordering::Release);
+                                shared.set_live_state("playing", None);
+                                reconnected = true;
+                                break;
+                            }
+                            Err(e) => {
+                                last_err = e.to_string();
+                                if last_err.contains("Unsupported stream (HLS)") {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !aborted_by_cmd && !reconnected {
+                        live_stream_cfg = None;
+                        shared.set_live_state("error", Some(last_err));
+                        shared.set_status(PlaybackStatus::Stopped);
+                    }
+                    continue;
+                }
+
                 // Flush trailing resampled frames of Track A before gapless handoff
                 if let Some(res) = resampler.as_mut() {
                     let _ = res.flush(&mut stage_a);
@@ -1168,6 +1460,58 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                 shared.eof_reached.store(true, Ordering::Release);
             }
             Err(e) => {
+                if let Some((live_url, live_ua)) = live_stream_cfg.clone() {
+                    decoder = None;
+                    resampler = None;
+                    shared.cancel_live_reader();
+
+                    let mut reconnected = false;
+                    let mut aborted_by_cmd = false;
+                    let mut last_err = format!("Live decode error: {e}");
+                    let backoffs = [1u64, 2, 4, 8, 10];
+                    for (idx, secs) in backoffs.iter().enumerate() {
+                        let attempt = (idx + 1) as u32;
+                        shared.live_reconnect_attempt.store(attempt, Ordering::Release);
+                        shared.set_live_state(
+                            "reconnecting",
+                            Some(format!("Reconnecting ({attempt}/{})...", stream::MAX_RECONNECT_ATTEMPTS)),
+                        );
+                        let steps = (*secs * 10) as usize;
+                        for _ in 0..steps {
+                            if !shared.live_mode.load(Ordering::Acquire) {
+                                aborted_by_cmd = true;
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                        if aborted_by_cmd || !shared.live_mode.load(Ordering::Acquire) {
+                            aborted_by_cmd = true;
+                            break;
+                        }
+                        match open_live_decoder(&live_url, &live_ua, out_pipe.sample_rate, &shared) {
+                            Ok((new_dec, new_res)) => {
+                                decoder = Some(new_dec);
+                                resampler = new_res;
+                                shared.live_reconnect_attempt.store(0, Ordering::Release);
+                                shared.set_live_state("playing", None);
+                                reconnected = true;
+                                break;
+                            }
+                            Err(err) => {
+                                last_err = err.to_string();
+                                if last_err.contains("Unsupported stream (HLS)") {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !aborted_by_cmd && !reconnected {
+                        live_stream_cfg = None;
+                        shared.set_live_state("error", Some(last_err));
+                        shared.set_status(PlaybackStatus::Stopped);
+                    }
+                    continue;
+                }
                 eprintln!("Decode error: {e}");
                 shared.eof_reached.store(true, Ordering::Release);
             }
@@ -1265,6 +1609,15 @@ mod tests {
             eof_reached: AtomicBool::new(false),
             device_lost: AtomicBool::new(false),
             track_meta_queue: Mutex::new(VecDeque::new()),
+            live_mode: AtomicBool::new(false),
+            live_underrun: AtomicBool::new(false),
+            live_bytes_read: Arc::new(AtomicU64::new(0)),
+            live_reconnect_attempt: AtomicU32::new(0),
+            live_state: Mutex::new("idle".to_string()),
+            live_stream_title: Arc::new(Mutex::new(None)),
+            live_error: Mutex::new(None),
+            live_host: Mutex::new(None),
+            live_cancel: Mutex::new(None),
         });
 
         let (mut prod, mut cons) = rtrb::RingBuffer::<StereoFrame>::new(32);
@@ -1283,6 +1636,7 @@ mod tests {
         let mut cb_seq = 1u64;
         let mut eq = StereoEqualizer::new(48_000);
         let mut last_eq_gen = 1u64;
+        let mut live_rebuffering = false;
         fill_output_f32(
             &mut out,
             2,
@@ -1295,6 +1649,8 @@ mod tests {
             &mut cb_seq,
             &mut eq,
             &mut last_eq_gen,
+            &mut live_rebuffering,
+            0,
         );
 
         assert_eq!(cb_seq, 2);

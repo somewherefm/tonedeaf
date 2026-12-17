@@ -3,8 +3,10 @@ pub mod db;
 pub mod library;
 pub mod lyrics;
 pub mod metadata_edit;
+pub mod network;
 pub mod playback;
 pub mod playlist_io;
+pub mod plugins;
 pub mod skins;
 pub mod traits;
 

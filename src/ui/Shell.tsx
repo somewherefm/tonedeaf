@@ -3,6 +3,8 @@ import { useEffect, useRef } from "react";
 import { useLibraryStore } from "../core/libraryStore";
 import { useNavigationStore } from "../core/navigationStore";
 import { usePlayerStore } from "../core/playerStore";
+import { usePluginStore } from "../core/pluginStore";
+import { useRadioStore } from "../core/radioStore";
 import { useSkinStore } from "../core/skinStore";
 import { resolveEffectiveMode, useThemeStore } from "../core/themeStore";
 import { getSkinShell } from "../skins/registry";
@@ -17,6 +19,8 @@ export function Shell() {
   const initTheme = useThemeStore((s) => s.initTheme);
   const loadAlbumAccent = useThemeStore((s) => s.loadAlbumAccent);
   const initSkins = useSkinStore((s) => s.initSkins);
+  const initPlugins = usePluginStore((s) => s.initPlugins);
+  const initRadio = useRadioStore((s) => s.initRadio);
   const activeSkinId = useSkinStore((s) => s.activeSkinId);
   const activeLayout = useSkinStore((s) => s.activeLayout);
   const activeSchemeModes = useSkinStore((s) => s.activeSchemeModes);
@@ -55,9 +59,11 @@ export function Shell() {
   useEffect(() => {
     void initTheme();
     void initSkins();
+    void initPlugins();
+    void initRadio();
     void initLibrary();
     void initPlayback();
-  }, [initTheme, initSkins, initLibrary, initPlayback]);
+  }, [initTheme, initSkins, initPlugins, initRadio, initLibrary, initPlayback]);
 
   useEffect(() => {
     void loadAlbumAccent(currentAlbumId);
@@ -118,9 +124,14 @@ export function Shell() {
       } else if (e.code === "Escape" && state.nowPlayingOpen) {
         e.preventDefault();
         state.toggleNowPlaying();
-      } else if (e.code === "Space" && state.currentTrack) {
-        e.preventDefault();
-        void state.togglePlayPause();
+      } else if (e.code === "Space") {
+        if (useRadioStore.getState().active) {
+          e.preventDefault();
+          void useRadioStore.getState().stopRadio();
+        } else if (state.currentTrack) {
+          e.preventDefault();
+          void state.togglePlayPause();
+        }
       } else if (e.code === "ArrowRight" && !ctrlOrMeta && !e.altKey && state.currentTrack) {
         e.preventDefault();
         void state.seekMs(state.positionMs + 5000);
