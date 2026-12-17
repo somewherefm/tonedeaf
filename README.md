@@ -4,8 +4,8 @@
   <p>A fast, local-first lossless music player for Windows built with Rust and Tauri 2.</p>
 
   <p>
-    <a href="https://github.com/somewherefm/tonedeaf/releases/tag/v1.2">
-      <img src="https://img.shields.io/badge/release-v1.2-e11d48?style=flat-square" alt="Release v1.2" />
+    <a href="https://github.com/somewherefm/tonedeaf/releases/tag/v1.3">
+      <img src="https://img.shields.io/badge/release-v1.3-e11d48?style=flat-square" alt="Release v1.3" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square" alt="License: MIT" />
@@ -48,6 +48,8 @@
 - **5 Paired Light/Dark Palettes:** `Default Clean`, `Rose Pine`, `Catppuccin`, `Gruvbox`, and `Tokyo Night`, with optional artwork-driven accent tinting.
 - **Hardened Skin Engine (`.tdskin`):** Data-only skinpacks validated against `schemas/tonedeaf-skin.schema.json` with a Rust `cssparser` AST sanitizer, sanitize-once cache (`skins-cache`), CSSOM injection (`adoptedStyleSheets`), strict CSP (`style-src 'self'`), First-Install Trust Warning, and Developer Mode hot-reload.
 - **Spotify TUI Structural Skin:** Built-in text-first terminal layout inspired by `spotify-tui` & Spicetify `text`, featuring `1px`-bordered panes, `Asciid` display headers on opened Albums/Artists/Playlists, 7 authentic colour schemes (`Rose Pine`, `Gruvbox`, `Catppuccin`, `Tokyo Night`, plus dark-only `Nord`, `Dracula`, `Spotify`), configurable `Cover Art` (`off` | `ascii` | `normal`), and vim-style keyboard shortcuts (`1–6`, `,`, `/`, `j`/`k`, `q`, `?`).
+- **Plugins Engine & Network Controls:** Plain-data plugin contributions (`Settings → Plugins`, all optional plugins default OFF), master **Offline Mode** (`Settings → Network`), per-plugin host allowlists, and a privacy-safe **Network Activity Log** (host, purpose, bytes — never full URLs/tokens).
+- **Online Radio (`Radio-Browser.info`):** Opt-in live Icecast/Shoutcast streaming through Symphonia with ICY `StreamTitle` metadata, isolated `radio_favourites` & `radio_history`, and seamless `"Resume <album/track> at <time>"` handoff.
 - **Native Windows Hooks:** System Media Transport Controls (SMTC), taskbar thumbnail transport buttons & live `Artist – Title` preview, hardware media keys, and single-instance `"Open With"` file associations.
 
 ## Keyboard Shortcuts
@@ -102,13 +104,13 @@ cargo test --workspace
 ```
 
 ### Prebuilt Windows Releases
-Download `tonedeaf_1.2.0_x64-setup.exe` (installer) or `tonedeaf_1.2.0_x64-portable.exe` from the [GitHub Releases](https://github.com/somewherefm/tonedeaf/releases) page.
+Download `tonedeaf_1.3.0_x64-setup.exe` (installer) or `tonedeaf_1.3.0_x64-portable.exe` from the [GitHub Releases](https://github.com/somewherefm/tonedeaf/releases) page.
 
 > **Note:** Prebuilt `.exe` binaries are currently **unsigned**, so Windows SmartScreen may show a warning on first launch (*More info → Run anyway*).
 
 ## Roadmap
 - **v1.2 (Shipped):** Skin Engine (`.tdskin` + hardened CSSOM sanitizer) & Spotify TUI structural skin
-- **v1.3:** Plugins Engine, Network/Offline controls & Online Radio (`Radio-Browser.info`)
+- **v1.3 (Shipped):** Plugins Engine, Network/Offline controls & Online Radio (`Radio-Browser.info`)
 - **v1.4:** Free Community Marketplace (`somewherefm/tonedeaf-marketplace`)
 - **v2.0:** Android companion powered by `crates/core` + Media3
 
