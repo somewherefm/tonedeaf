@@ -3,17 +3,12 @@ import { useEffect, useRef } from "react";
 import { useLibraryStore } from "../core/libraryStore";
 import { useNavigationStore } from "../core/navigationStore";
 import { usePlayerStore } from "../core/playerStore";
+import { useSkinStore } from "../core/skinStore";
 import { resolveEffectiveMode, useThemeStore } from "../core/themeStore";
+import { getSkinShell } from "../skins/registry";
 import { ContextMenu } from "./ContextMenu";
-import { EqualizerPopover } from "./EqualizerPopover";
-import { MainContent } from "./MainContent";
 import { MetadataEditorModal } from "./MetadataEditorModal";
 import { MiniPlayer } from "./MiniPlayer";
-import { NowPlayingView } from "./NowPlayingView";
-import { PlayerBar } from "./PlayerBar";
-import { QueueDrawer } from "./QueueDrawer";
-import { Sidebar } from "./Sidebar";
-import { TitleBar } from "./TitleBar";
 
 export function Shell() {
   const mode = useThemeStore((s) => s.mode);
@@ -21,6 +16,10 @@ export function Shell() {
   const artworkAccent = useThemeStore((s) => s.artworkAccent);
   const initTheme = useThemeStore((s) => s.initTheme);
   const loadAlbumAccent = useThemeStore((s) => s.loadAlbumAccent);
+  const initSkins = useSkinStore((s) => s.initSkins);
+  const activeSkinId = useSkinStore((s) => s.activeSkinId);
+  const activeLayout = useSkinStore((s) => s.activeLayout);
+  const activeSchemeModes = useSkinStore((s) => s.activeSchemeModes);
   const initLibrary = useLibraryStore((s) => s.init);
   const initPlayback = usePlayerStore((s) => s.initPlayback);
   const currentAlbumId = usePlayerStore((s) => s.currentTrack?.album_id ?? null);
@@ -54,9 +53,10 @@ export function Shell() {
 
   useEffect(() => {
     void initTheme();
+    void initSkins();
     void initLibrary();
     void initPlayback();
-  }, [initTheme, initLibrary, initPlayback]);
+  }, [initTheme, initSkins, initLibrary, initPlayback]);
 
   useEffect(() => {
     void loadAlbumAccent(currentAlbumId);
@@ -91,6 +91,10 @@ export function Shell() {
         tag === "SELECT" ||
         target?.isContentEditable
       ) {
+        return;
+      }
+
+      if (getSkinShell(useSkinStore.getState().activeLayout).handleKeyDown?.(e)) {
         return;
       }
 
@@ -165,9 +169,12 @@ export function Shell() {
     let raf2 = 0;
     const apply = () => {
       const root = document.documentElement;
+      const darkOnly =
+        activeSchemeModes.length === 1 && activeSchemeModes[0] === "dark";
       root.dataset.transitions = "suspended";
-      root.dataset.mode = resolveEffectiveMode(mode);
+      root.dataset.mode = darkOnly ? "dark" : resolveEffectiveMode(mode);
       root.dataset.palette = palette;
+      root.dataset.skin = activeSkinId;
       raf1 = requestAnimationFrame(() => {
         raf2 = requestAnimationFrame(() => {
           delete root.dataset.transitions;
@@ -190,7 +197,7 @@ export function Shell() {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [mode, palette]);
+  }, [mode, palette, activeSkinId, activeSchemeModes]);
 
   useEffect(() => {
     if (prevMiniRef.current === miniPlayer) return;
@@ -228,10 +235,14 @@ export function Shell() {
     void getCurrentWindow().setAlwaysOnTop(miniAlwaysOnTop);
   }, [miniPlayer, miniAlwaysOnTop]);
 
+  const activeShell = getSkinShell(activeLayout);
+  const DesktopShellComponent = activeShell.DesktopShell;
+  const MiniShellComponent = activeShell.MiniPlayerShell ?? MiniPlayer;
+
   if (miniPlayer) {
     return (
       <>
-        <MiniPlayer />
+        <MiniShellComponent />
         <ContextMenu />
         <MetadataEditorModal />
       </>
@@ -239,20 +250,10 @@ export function Shell() {
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden">
-      <TitleBar />
-      <div className="flex min-h-0 flex-1">
-        <Sidebar />
-        <main className="min-w-0 flex-1 overflow-hidden">
-          <MainContent />
-        </main>
-        <QueueDrawer />
-      </div>
-      <PlayerBar />
-      <NowPlayingView />
-      <EqualizerPopover />
+    <>
+      <DesktopShellComponent />
       <ContextMenu />
       <MetadataEditorModal />
-    </div>
+    </>
   );
 }

@@ -1,0 +1,34 @@
+# tonedeaf Manual Smoke Test Checklist
+
+Run this checklist on the **Clean** skin before merging any milestone branch into `main`.
+
+## 1. Launch & Library
+- [x] App launches cleanly with the window icon visible in the Windows taskbar.
+- [x] Existing library (Albums, Artists, Songs, Favourite Songs, History, Playlists, Statistics) loads with zero console errors.
+- [x] Search input (`Ctrl + K` / `Ctrl + F`) filters albums, artists, and tracks cleanly; clearing search returns to previous section.
+
+## 2. Playback, Audio & Bar
+- [x] Clicking a track plays audio cleanly; seek bar scrubs smoothly without clicks.
+- [x] Next / Previous / Shuffle (`S`) / Repeat (`R`) work as expected.
+- [x] Volume slider, scroll-wheel adjustment, and Mute (`M`) work.
+- [x] Spotify-style PlayerBar `( + )` button toggles Favourite Songs; Output Device popover switches audio devices.
+- [x] Windows SMTC and Taskbar thumbnail preview (`Artist – Title`) + thumbnail buttons work.
+
+## 3. Keyboard Shortcuts & Navigation History
+- [x] `Space` toggles Play/Pause (ignored when typing in Search or text inputs).
+- [x] `←` / `→` seeks `-5s` / `+5s`; `Ctrl + ←` / `Ctrl + →` skips Previous / Next.
+- [x] `↑` / `↓` adjusts volume.
+- [x] `Alt + ←` and `Alt + →` (plus mouse Back/Forward side buttons) navigate cleanly across sections, opened albums, artists, playlists, and search—even when Search input is focused.
+- [x] `Ctrl + L` toggles Fullscreen Now Playing; `Esc` exits it.
+
+## 4. Overlays, Drawers & Mini-Player
+- [x] `Ctrl + M` (and PlayerBar PiP icon) resizes into Mini-Player, `Pin` toggles always-on-top, and restoring returns the previous window size.
+- [x] Right drawer opens both `Playing Next` (drag-to-reorder works) and `Lyrics` tabs.
+- [x] Fullscreen Now Playing displays blurred cover backdrop, boxless synced lyrics, speed pill, and `z-[60]` Equalizer popover.
+- [x] Right-click `ContextMenu` and `MetadataEditorModal` open, edit, and close cleanly without z-index clipping.
+
+## 5. Skin Engine & Settings (Milestone A+)
+- [x] `Settings → Appearance → Skinpacks` lists built-in `Clean` skin and switches palettes (`Default Clean`, `Rose Pine`, `Catppuccin`, `Gruvbox`, `Tokyo Night`) + `Light / Dark / System` with zero flicker.
+- [ ] Importing a local `.tdskin` shows the **First-Install Warning** with name, author, version, and SHA-256 before installation.
+- [ ] Invalid/malicious `.tdskin` (zip-slip, SVG asset, unknown token, `@import` CSS) is rejected with a clear error message.
+- [ ] Enabling **Developer Mode** reloads modified skins in `skins/` cleanly via `skins-cache`.

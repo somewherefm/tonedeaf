@@ -226,6 +226,7 @@ export function NowPlayingView() {
 
   return (
     <div
+      data-slot="now-playing"
       className="animate-panel-in fixed inset-0 z-50 flex flex-col overflow-hidden text-white select-none"
       style={{ backgroundColor: "#0e1524" }}
     >

@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/somewherefm/tonedeaf/blob/main/schemas/tonedeaf-skin.schema.json",
+  "title": "tonedeaf Skin Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "author", "version", "api_version", "base_layout", "schemes"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 280
+    },
+    "api_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "base_layout": {
+      "type": "string",
+      "enum": ["clean", "tui"]
+    },
+    "custom_css": {
+      "type": "string",
+      "maxLength": 180
+    },
+    "schemes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "modes"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "modes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": ["dark", "light"]
+            }
+          },
+          "dark": { "$ref": "#/$defs/tokenMap" },
+          "light": { "$ref": "#/$defs/tokenMap" }
+        }
+      }
+    },
+    "parameters": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "type", "default"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "type": {
+            "type": "string",
+            "enum": ["enum", "boolean", "range", "color"]
+          },
+          "default": {
+            "type": ["string", "boolean", "number"]
+          },
+          "options": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "min": { "type": "number" },
+          "max": { "type": "number" },
+          "step": { "type": "number" }
+        }
+      }
+    },
+    "sfx": {
+      "type": "object",
+      "description": "Reserved for future hardware skins (ignored in v1.2)"
+    }
+  },
+  "$defs": {
+    "tokenMap": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bg-canvas": { "type": "string", "maxLength": 64 },
+        "bg-sidebar": { "type": "string", "maxLength": 64 },
+        "bg-surface": { "type": "string", "maxLength": 64 },
+        "bg-surface-hover": { "type": "string", "maxLength": 64 },
+        "border-subtle": { "type": "string", "maxLength": 64 },
+        "text-primary": { "type": "string", "maxLength": 64 },
+        "text-secondary": { "type": "string", "maxLength": 64 },
+        "accent": { "type": "string", "maxLength": 64 },
+        "accent-soft": { "type": "string", "maxLength": 64 },
+        "border-width": { "type": "string", "maxLength": 32 },
+        "radius-card": { "type": "string", "maxLength": 32 },
+        "radius-control": { "type": "string", "maxLength": 32 },
+        "shadow-card": { "type": "string", "maxLength": 96 },
+        "font-sans": { "type": "string", "maxLength": 128 },
+        "font-mono": { "type": "string", "maxLength": 128 },
+        "grain-opacity": { "type": "string", "maxLength": 16 }
+      }
+    }
+  }
+}

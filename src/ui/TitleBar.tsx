@@ -28,6 +28,7 @@ export function TitleBar() {
 
   return (
     <header
+      data-slot="titlebar"
       data-tauri-drag-region
       onDoubleClick={() => void win.toggleMaximize()}
       className="flex h-8 shrink-0 select-none items-center"

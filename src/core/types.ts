@@ -319,3 +319,56 @@ export interface ThemeSettingsPayload {
   density: GridDensity;
   artwork_accent: boolean;
 }
+
+export interface SkinParameterSpec {
+  id: string;
+  label: string;
+  type: "boolean" | "select" | "range";
+  default: boolean | string | number;
+  options?: string[];
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+export interface SkinSchemeInfo {
+  id: string;
+  name: string;
+  modes: string[];
+}
+
+export interface SkinSummary {
+  id: string;
+  name: string;
+  author: string;
+  version: string;
+  description?: string | null;
+  base_layout: string;
+  builtin: boolean;
+  sha256: string;
+  cache_dir?: string | null;
+  schemes: SkinSchemeInfo[];
+  parameters: SkinParameterSpec[];
+}
+
+export interface LocalSkinInspection {
+  id: string;
+  name: string;
+  author: string;
+  version: string;
+  description?: string | null;
+  base_layout: string;
+  sha256: string;
+  asset_count: number;
+}
+
+export interface ActiveSkinPayload {
+  skinId: string;
+  schemeId: string;
+  schemeModes: string[];
+  baseLayout: string;
+  params: Record<string, boolean | string | number>;
+  cssTemplate: string;
+  assetFiles: Record<string, string>;
+  warnings: string[];
+}

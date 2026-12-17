@@ -37,6 +37,11 @@ use tonedeaf_core::playback::{
     select_replaygain, QueueManager, QueueSnapshot, RepeatMode, ReplayGainMode,
 };
 use tonedeaf_core::playlist_io::{export_playlist_m3u8, import_playlist_m3u8, M3uImportSummary};
+use tonedeaf_core::skins::{
+    build_skin_css_with_placeholders, builtin_clean_skin_summary, ingest_skin_zip,
+    inspect_skin_zip, load_all_skins, summary_from_record, CachedSkinRecord, LocalSkinInspection,
+    SkinSummary,
+};
 use tonedeaf_core::traits::{
     AudioDeviceInfo, MediaMetadataSnapshot, PlaybackStatus,
 };
@@ -61,6 +66,9 @@ pub struct AppState {
     pub db_path: PathBuf,
     pub cover_dir: PathBuf,
     pub lyrics_dir: PathBuf,
+    pub skins_dir: PathBuf,
+    pub skins_cache_dir: PathBuf,
+    pub skins_registry: Arc<Mutex<Vec<CachedSkinRecord>>>,
     pub scanning: Arc<AtomicBool>,
     pub analyzing_loudness: Arc<AtomicBool>,
     pub audio: Arc<dyn AudioBackend>,
@@ -1039,6 +1047,268 @@ fn cmd_set_theme_settings(
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActiveSkinPayload {
+    skin_id: String,
+    scheme_id: String,
+    scheme_modes: Vec<String>,
+    base_layout: String,
+    params: std::collections::HashMap<String, serde_json::Value>,
+    css_template: String,
+    asset_files: std::collections::HashMap<String, String>,
+    warnings: Vec<String>,
+}
+
+fn read_str_setting(conn: &rusqlite::Connection, key: &str, default: &str) -> String {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        [key],
+        |row| row.get::<_, String>(0),
+    )
+    .unwrap_or_else(|_| default.to_string())
+}
+
+fn write_str_setting(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+        rusqlite::params![key, value],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn build_active_skin_payload(
+    conn: &rusqlite::Connection,
+    registry: &[CachedSkinRecord],
+    warnings: Vec<String>,
+) -> ActiveSkinPayload {
+    let requested_skin = read_str_setting(conn, "active_skin_id", "clean");
+    let requested_scheme = read_str_setting(conn, "active_skin_scheme", "default");
+    let params_json = read_str_setting(conn, "active_skin_params", "{}");
+    let mut params: std::collections::HashMap<String, serde_json::Value> =
+        serde_json::from_str(&params_json).unwrap_or_default();
+
+    if requested_skin == "clean" {
+        let builtin = builtin_clean_skin_summary();
+        let scheme = builtin
+            .schemes
+            .iter()
+            .find(|s| s.id == requested_scheme)
+            .unwrap_or(&builtin.schemes[0]);
+        return ActiveSkinPayload {
+            skin_id: "clean".to_string(),
+            scheme_id: scheme.id.clone(),
+            scheme_modes: scheme.modes.clone(),
+            base_layout: "clean".to_string(),
+            params,
+            css_template: String::new(),
+            asset_files: std::collections::HashMap::new(),
+            warnings,
+        };
+    }
+
+    if let Some(record) = registry.iter().find(|r| r.manifest.id == requested_skin) {
+        for spec in &record.manifest.parameters {
+            params
+                .entry(spec.id.clone())
+                .or_insert_with(|| spec.default.clone());
+        }
+        let scheme = record
+            .manifest
+            .schemes
+            .iter()
+            .find(|s| s.id == requested_scheme)
+            .or_else(|| record.manifest.schemes.first());
+        let (scheme_id, scheme_modes) = match scheme {
+            Some(s) => (s.id.clone(), s.modes.clone()),
+            None => (
+                "default".to_string(),
+                vec!["light".to_string(), "dark".to_string()],
+            ),
+        };
+        let (css_template, _scheme_modes) =
+            build_skin_css_with_placeholders(record, &scheme_id);
+        let asset_files = record
+            .asset_files
+            .iter()
+            .map(|(rel, abs)| (rel.clone(), abs.to_string_lossy().to_string()))
+            .collect();
+        return ActiveSkinPayload {
+            skin_id: record.manifest.id.clone(),
+            scheme_id,
+            scheme_modes,
+            base_layout: record.manifest.base_layout.clone(),
+            params,
+            css_template,
+            asset_files,
+            warnings,
+        };
+    }
+
+    let builtin = builtin_clean_skin_summary();
+    ActiveSkinPayload {
+        skin_id: "clean".to_string(),
+        scheme_id: builtin.schemes[0].id.clone(),
+        scheme_modes: builtin.schemes[0].modes.clone(),
+        base_layout: "clean".to_string(),
+        params: std::collections::HashMap::new(),
+        css_template: String::new(),
+        asset_files: std::collections::HashMap::new(),
+        warnings,
+    }
+}
+
+#[tauri::command]
+fn cmd_list_skins(state: State<'_, AppState>) -> Result<Vec<SkinSummary>, String> {
+    let (records, _warnings) = load_all_skins(&state.skins_dir, &state.skins_cache_dir);
+    let mut reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
+    *reg = records;
+    let mut list = vec![builtin_clean_skin_summary()];
+    list.extend(reg.iter().map(summary_from_record));
+    Ok(list)
+}
+
+#[tauri::command]
+fn cmd_get_active_skin(state: State<'_, AppState>) -> Result<ActiveSkinPayload, String> {
+    let (records, warnings) = load_all_skins(&state.skins_dir, &state.skins_cache_dir);
+    let mut reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
+    *reg = records;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    Ok(build_active_skin_payload(&conn, &reg, warnings))
+}
+
+#[tauri::command]
+fn cmd_set_active_skin(
+    state: State<'_, AppState>,
+    skin_id: String,
+    scheme_id: Option<String>,
+    params: Option<std::collections::HashMap<String, serde_json::Value>>,
+) -> Result<ActiveSkinPayload, String> {
+    let reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
+    if skin_id != "clean" && !reg.iter().any(|r| r.manifest.id == skin_id) {
+        return Err(format!("Unknown skin '{}'", skin_id));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    write_str_setting(&conn, "active_skin_id", &skin_id)?;
+    if let Some(scheme) = scheme_id {
+        write_str_setting(&conn, "active_skin_scheme", &scheme)?;
+    } else if skin_id == "clean" {
+        write_str_setting(&conn, "active_skin_scheme", "default")?;
+    } else if let Some(record) = reg.iter().find(|r| r.manifest.id == skin_id) {
+        if let Some(first_scheme) = record.manifest.schemes.first() {
+            write_str_setting(&conn, "active_skin_scheme", &first_scheme.id)?;
+        }
+    }
+    if let Some(p) = params {
+        let json = serde_json::to_string(&p).map_err(|e| e.to_string())?;
+        write_str_setting(&conn, "active_skin_params", &json)?;
+    }
+    Ok(build_active_skin_payload(&conn, &reg, Vec::new()))
+}
+
+#[tauri::command]
+fn cmd_inspect_local_skin(zip_path: String) -> Result<LocalSkinInspection, String> {
+    inspect_skin_zip(std::path::Path::new(&zip_path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_import_local_skin(
+    state: State<'_, AppState>,
+    zip_path: String,
+) -> Result<SkinSummary, String> {
+    let src_path = std::path::Path::new(&zip_path);
+    let record = ingest_skin_zip(src_path, &state.skins_cache_dir)
+        .map_err(|e| e.to_string())?;
+
+    std::fs::create_dir_all(&state.skins_dir).map_err(|e| e.to_string())?;
+    let conflicting_folder = state.skins_dir.join(&record.manifest.id);
+    if conflicting_folder.is_dir() {
+        let _ = std::fs::remove_dir_all(&conflicting_folder);
+    }
+    let dest_zip = state
+        .skins_dir
+        .join(format!("{}.tdskin", record.manifest.id));
+    let same_file = match (
+        std::fs::canonicalize(src_path),
+        std::fs::canonicalize(&dest_zip),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !same_file {
+        std::fs::copy(src_path, &dest_zip).map_err(|e| e.to_string())?;
+    }
+
+    let summary = summary_from_record(&record);
+    let mut reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
+    reg.retain(|r| r.manifest.id != record.manifest.id);
+    reg.push(record);
+    Ok(summary)
+}
+
+#[tauri::command]
+fn cmd_remove_skin(state: State<'_, AppState>, skin_id: String) -> Result<(), String> {
+    if skin_id == "clean" {
+        return Err("Cannot remove built-in clean skin".to_string());
+    }
+    let cache_subdir = state.skins_cache_dir.join(&skin_id);
+    if cache_subdir.exists() {
+        let _ = std::fs::remove_dir_all(&cache_subdir);
+    }
+    let zip_file = state.skins_dir.join(format!("{}.tdskin", skin_id));
+    if zip_file.exists() {
+        let _ = std::fs::remove_file(&zip_file);
+    }
+    let folder_dir = state.skins_dir.join(&skin_id);
+    if folder_dir.exists() {
+        let _ = std::fs::remove_dir_all(&folder_dir);
+    }
+    {
+        let mut reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
+        reg.retain(|r| r.manifest.id != skin_id);
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    if read_str_setting(&conn, "active_skin_id", "clean") == skin_id {
+        write_str_setting(&conn, "active_skin_id", "clean")?;
+        write_str_setting(&conn, "active_skin_scheme", "default")?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cmd_open_skins_folder(state: State<'_, AppState>) -> Result<(), String> {
+    std::fs::create_dir_all(&state.skins_dir).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&state.skins_dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = &state.skins_dir;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cmd_get_developer_mode(state: State<'_, AppState>) -> Result<bool, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    Ok(read_bool_setting(&conn, "developer_mode", false))
+}
+
+#[tauri::command]
+fn cmd_set_developer_mode(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    write_str_setting(
+        &conn,
+        "developer_mode",
+        if enabled { "true" } else { "false" },
+    )
 }
 
 #[tauri::command]
@@ -2947,9 +3217,16 @@ pub fn run() {
             let db_path = data_dir.join("library.db");
             let cover_dir = data_dir.join("covers");
             let lyrics_dir = data_dir.join("lyrics");
+            let skins_dir = data_dir.join("skins");
+            let skins_cache_dir = data_dir.join("skins-cache");
             std::fs::create_dir_all(&cover_dir)?;
             std::fs::create_dir_all(&lyrics_dir)?;
+            std::fs::create_dir_all(&skins_dir)?;
+            std::fs::create_dir_all(&skins_cache_dir)?;
             let conn = open_database(&db_path).map_err(|e| e.to_string())?;
+
+            let (initial_skins, _skin_warnings) = load_all_skins(&skins_dir, &skins_cache_dir);
+            let skins_registry = Arc::new(Mutex::new(initial_skins));
 
             let auto_rescan = read_bool_setting(&conn, "auto_rescan_on_launch", true);
             let auto_watch = read_bool_setting(&conn, "auto_watch_folders", true);
@@ -3060,6 +3337,9 @@ pub fn run() {
                 db_path: db_path.clone(),
                 cover_dir: cover_dir.clone(),
                 lyrics_dir: lyrics_dir.clone(),
+                skins_dir: skins_dir.clone(),
+                skins_cache_dir: skins_cache_dir.clone(),
+                skins_registry: skins_registry.clone(),
                 scanning: Arc::new(AtomicBool::new(false)),
                 analyzing_loudness: Arc::new(AtomicBool::new(false)),
                 audio: Arc::clone(&audio),
@@ -3081,6 +3361,64 @@ pub fn run() {
                 mb_rate_gate,
             };
             app.manage(state);
+
+            // Debounced skin hot-reload watcher (dev builds or Developer Mode only)
+            {
+                let skin_handle = app.handle().clone();
+                let watch_skins_dir = skins_dir.clone();
+                let watch_skins_cache_dir = skins_cache_dir.clone();
+                let watch_registry = skins_registry.clone();
+                std::thread::Builder::new()
+                    .name("tonedeaf-skin-watcher".into())
+                    .spawn(move || {
+                        use notify::{RecursiveMode, Watcher};
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let Ok(mut watcher) = notify::recommended_watcher(move |res| {
+                            if let Ok(event) = res {
+                                let _ = tx.send(event);
+                            }
+                        }) else {
+                            return;
+                        };
+                        let _ = watcher.watch(&watch_skins_dir, RecursiveMode::Recursive);
+                        let mut last_event: Option<std::time::Instant> = None;
+                        loop {
+                            match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+                                Ok(_) => {
+                                    last_event = Some(std::time::Instant::now());
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                    if let Some(t) = last_event {
+                                        if t.elapsed() >= std::time::Duration::from_millis(750) {
+                                            last_event = None;
+                                            let dev_mode = {
+                                                let state = skin_handle.state::<AppState>();
+                                                let res = state
+                                                    .db
+                                                    .lock()
+                                                    .map(|c| read_bool_setting(&c, "developer_mode", false))
+                                                    .unwrap_or(false);
+                                                cfg!(debug_assertions) || res
+                                            };
+                                            if dev_mode {
+                                                let (records, _warnings) = load_all_skins(
+                                                    &watch_skins_dir,
+                                                    &watch_skins_cache_dir,
+                                                );
+                                                if let Ok(mut reg) = watch_registry.lock() {
+                                                    *reg = records;
+                                                }
+                                                let _ = skin_handle.emit("skins:reloaded", ());
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        }
+                    })
+                    .ok();
+            }
 
             // Debounced background folder watcher
             let watcher_app = app.handle().clone();
@@ -3427,6 +3765,15 @@ pub fn run() {
             cmd_consume_pending_open_files,
             cmd_get_theme_settings,
             cmd_set_theme_settings,
+            cmd_list_skins,
+            cmd_get_active_skin,
+            cmd_set_active_skin,
+            cmd_inspect_local_skin,
+            cmd_import_local_skin,
+            cmd_remove_skin,
+            cmd_open_skins_folder,
+            cmd_get_developer_mode,
+            cmd_set_developer_mode,
             cmd_get_album_accent,
             cmd_list_folders,
             cmd_add_folder,
