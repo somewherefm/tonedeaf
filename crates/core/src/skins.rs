@@ -224,7 +224,7 @@ fn validate_token_map(tokens: &BTreeMap<String, String>) -> Result<(), CoreError
 }
 
 fn validate_manifest(manifest: &SkinManifest) -> Result<(), CoreError> {
-    if !is_valid_id(&manifest.id) || manifest.id == "clean" {
+    if !is_valid_id(&manifest.id) || manifest.id == "clean" || manifest.id == "spotify-tui" {
         return Err(CoreError::Storage(format!(
             "invalid or reserved skin id '{}'",
             manifest.id
@@ -360,6 +360,22 @@ fn collect_zip_entries(zip_path: &Path) -> Result<(BTreeMap<String, Vec<u8>>, St
             )));
         }
         entries.insert(rel, buf);
+    }
+
+    if !entries.contains_key("manifest.json") && !entries.is_empty() {
+        if let Some((first_seg, _)) = entries.keys().next().and_then(|k| k.split_once('/')) {
+            let prefix = format!("{first_seg}/");
+            if entries.keys().all(|k| k.starts_with(&prefix))
+                && entries.contains_key(&format!("{prefix}manifest.json"))
+            {
+                entries = entries
+                    .into_iter()
+                    .filter_map(|(k, v)| {
+                        k.strip_prefix(&prefix).map(|stripped| (stripped.to_string(), v))
+                    })
+                    .collect();
+            }
+        }
     }
 
     Ok((entries, sha256))
@@ -718,6 +734,255 @@ pub fn builtin_clean_skin_summary() -> SkinSummary {
     }
 }
 
+pub fn builtin_spotify_tui_summary() -> SkinSummary {
+    SkinSummary {
+        id: "spotify-tui".into(),
+        name: "Spotify TUI".into(),
+        author: "tonedeaf".into(),
+        version: "1.2.0".into(),
+        description: Some(
+            "Text-first terminal layout inspired by spotify-tui and Spicetify text.".into(),
+        ),
+        base_layout: "tui".into(),
+        builtin: true,
+        sha256: "builtin".into(),
+        cache_dir: None,
+        schemes: vec![
+            SkinSchemeInfo {
+                id: "rose-pine".into(),
+                name: "Rose Pine".into(),
+                modes: vec!["dark".into(), "light".into()],
+            },
+            SkinSchemeInfo {
+                id: "gruvbox".into(),
+                name: "Gruvbox".into(),
+                modes: vec!["dark".into(), "light".into()],
+            },
+            SkinSchemeInfo {
+                id: "catppuccin".into(),
+                name: "Catppuccin".into(),
+                modes: vec!["dark".into(), "light".into()],
+            },
+            SkinSchemeInfo {
+                id: "tokyo-night".into(),
+                name: "Tokyo Night".into(),
+                modes: vec!["dark".into(), "light".into()],
+            },
+            SkinSchemeInfo {
+                id: "nord".into(),
+                name: "Nord".into(),
+                modes: vec!["dark".into()],
+            },
+            SkinSchemeInfo {
+                id: "dracula".into(),
+                name: "Dracula".into(),
+                modes: vec!["dark".into()],
+            },
+            SkinSchemeInfo {
+                id: "spotify".into(),
+                name: "Spotify".into(),
+                modes: vec!["dark".into()],
+            },
+        ],
+        parameters: vec![SkinParameterSpec {
+            id: "cover".into(),
+            label: "Cover Art".into(),
+            param_type: "select".into(),
+            default: serde_json::json!("off"),
+            options: Some(vec!["off".into(), "ascii".into(), "normal".into()]),
+            min: None,
+            max: None,
+            step: None,
+        }],
+    }
+}
+
+fn tui_palette_block(
+    selector: &str,
+    bg_canvas: &str,
+    bg_sidebar: &str,
+    bg_surface: &str,
+    bg_hover: &str,
+    border: &str,
+    text: &str,
+    secondary: &str,
+    accent: &str,
+    accent_soft: &str,
+) -> String {
+    format!(
+        "{selector} {{\n  --bg-canvas: {bg_canvas};\n  --bg-sidebar: {bg_sidebar};\n  --bg-surface: {bg_surface};\n  --bg-surface-hover: {bg_hover};\n  --border-subtle: {border};\n  --text-primary: {text};\n  --text-secondary: {secondary};\n  --accent: {accent};\n  --accent-soft: {accent_soft};\n  --border-width: 1px;\n  --radius-card: 0px;\n  --radius-control: 0px;\n  --shadow-card: none;\n}}\n"
+    )
+}
+
+pub fn build_builtin_spotify_tui_css(scheme_id: &str) -> (String, String, Vec<String>) {
+    match scheme_id {
+        "gruvbox" => {
+            let mut css = tui_palette_block(
+                ":root[data-skin=\"spotify-tui\"][data-mode=\"dark\"]",
+                "#282828",
+                "#282828",
+                "#1d2021",
+                "#3c3836",
+                "#504945",
+                "#fbf1c7",
+                "#bdae93",
+                "#b8bb26",
+                "rgba(184, 187, 38, 0.16)",
+            );
+            css.push_str(&tui_palette_block(
+                ":root[data-skin=\"spotify-tui\"][data-mode=\"light\"]",
+                "#fbf1c7",
+                "#fbf1c7",
+                "#f2e5bc",
+                "#ebdbb2",
+                "#d5c4a1",
+                "#3c3836",
+                "#665c54",
+                "#79740e",
+                "rgba(121, 116, 14, 0.15)",
+            ));
+            ("gruvbox".into(), css, vec!["dark".into(), "light".into()])
+        }
+        "catppuccin" => {
+            let mut css = tui_palette_block(
+                ":root[data-skin=\"spotify-tui\"][data-mode=\"dark\"]",
+                "#1e1e2e",
+                "#1e1e2e",
+                "#181825",
+                "#313244",
+                "#45475a",
+                "#cdd6f4",
+                "#a6adc8",
+                "#cba6f7",
+                "rgba(203, 166, 247, 0.16)",
+            );
+            css.push_str(&tui_palette_block(
+                ":root[data-skin=\"spotify-tui\"][data-mode=\"light\"]",
+                "#eff1f5",
+                "#eff1f5",
+                "#e6e9ef",
+                "#dce0e8",
+                "#ccd0da",
+                "#4c4f69",
+                "#6c6f85",
+                "#8839ef",
+                "rgba(136, 57, 239, 0.15)",
+            ));
+            (
+                "catppuccin".into(),
+                css,
+                vec!["dark".into(), "light".into()],
+            )
+        }
+        "tokyo-night" => {
+            let mut css = tui_palette_block(
+                ":root[data-skin=\"spotify-tui\"][data-mode=\"dark\"]",
+                "#1a1b26",
+                "#1a1b26",
+                "#16161e",
+                "#24283b",
+                "#292e42",
+                "#a9b1d6",
+                "#565f89",
+                "#9ece6a",
+                "rgba(158, 206, 106, 0.16)",
+            );
+            css.push_str(&tui_palette_block(
+                ":root[data-skin=\"spotify-tui\"][data-mode=\"light\"]",
+                "#e1e2e7",
+                "#e1e2e7",
+                "#d5d6db",
+                "#cfd2df",
+                "#b4b8cc",
+                "#3760bf",
+                "#6172b0",
+                "#587539",
+                "rgba(88, 117, 57, 0.15)",
+            ));
+            (
+                "tokyo-night".into(),
+                css,
+                vec!["dark".into(), "light".into()],
+            )
+        }
+        "nord" => (
+            "nord".into(),
+            tui_palette_block(
+                ":root[data-skin=\"spotify-tui\"]",
+                "#2e3440",
+                "#2e3440",
+                "#272c36",
+                "#3b4252",
+                "#4c566a",
+                "#eceff4",
+                "#d8dee9",
+                "#88c0d0",
+                "rgba(136, 192, 208, 0.16)",
+            ),
+            vec!["dark".into()],
+        ),
+        "dracula" => (
+            "dracula".into(),
+            tui_palette_block(
+                ":root[data-skin=\"spotify-tui\"]",
+                "#282a36",
+                "#282a36",
+                "#21222c",
+                "#383a59",
+                "#44475a",
+                "#f8f8f2",
+                "#6272a4",
+                "#50fa7b",
+                "rgba(80, 250, 123, 0.16)",
+            ),
+            vec!["dark".into()],
+        ),
+        "spotify" => (
+            "spotify".into(),
+            tui_palette_block(
+                ":root[data-skin=\"spotify-tui\"]",
+                "#121212",
+                "#121212",
+                "#181818",
+                "#1a1a1a",
+                "#535353",
+                "#ffffff",
+                "#b3b3b3",
+                "#1ed760",
+                "rgba(30, 215, 96, 0.16)",
+            ),
+            vec!["dark".into()],
+        ),
+        _ => {
+            let mut css = tui_palette_block(
+                ":root[data-skin=\"spotify-tui\"][data-mode=\"dark\"]",
+                "#191724",
+                "#191724",
+                "#1f1d2e",
+                "#26233a",
+                "#403d52",
+                "#e0def4",
+                "#908caa",
+                "#ebbcba",
+                "rgba(235, 188, 186, 0.16)",
+            );
+            css.push_str(&tui_palette_block(
+                ":root[data-skin=\"spotify-tui\"][data-mode=\"light\"]",
+                "#faf4ed",
+                "#faf4ed",
+                "#fffaf3",
+                "#f2e9e1",
+                "#dfdad9",
+                "#575279",
+                "#797593",
+                "#d7827e",
+                "rgba(215, 130, 126, 0.16)",
+            ));
+            ("rose-pine".into(), css, vec!["dark".into(), "light".into()])
+        }
+    }
+}
+
 pub fn summary_from_record(rec: &CachedSkinRecord) -> SkinSummary {
     SkinSummary {
         id: rec.manifest.id.clone(),
@@ -1005,6 +1270,84 @@ mod tests {
         let (built_css, modes) = build_skin_css_with_placeholders(&rec, "default");
         assert_eq!(modes, vec!["dark".to_string(), "light".to_string()]);
         assert!(built_css.contains(":root[data-skin=\"test-skin\"]"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_spotify_tui_schemes_and_modes() {
+        let summary = builtin_spotify_tui_summary();
+        assert_eq!(summary.id, "spotify-tui");
+        assert_eq!(summary.base_layout, "tui");
+        assert_eq!(summary.schemes.len(), 7);
+        assert_eq!(summary.schemes[0].id, "rose-pine");
+
+        for dark_only in ["nord", "dracula", "spotify"] {
+            let s = summary
+                .schemes
+                .iter()
+                .find(|x| x.id == dark_only)
+                .expect("dark-only scheme exists");
+            assert_eq!(s.modes, vec!["dark".to_string()]);
+        }
+
+        let cover_param = summary
+            .parameters
+            .iter()
+            .find(|p| p.id == "cover")
+            .expect("cover parameter exists");
+        assert_eq!(cover_param.default, serde_json::json!("off"));
+        assert_eq!(
+            cover_param.options.as_ref().unwrap(),
+            &vec!["off".to_string(), "ascii".to_string(), "normal".to_string()]
+        );
+
+        let (scheme_id, rose_css, rose_modes) = build_builtin_spotify_tui_css("rose-pine");
+        assert_eq!(scheme_id, "rose-pine");
+        assert_eq!(rose_modes, vec!["dark".to_string(), "light".to_string()]);
+        assert!(rose_css.contains(":root[data-skin=\"spotify-tui\"][data-mode=\"dark\"]"));
+        assert!(rose_css.contains(":root[data-skin=\"spotify-tui\"][data-mode=\"light\"]"));
+
+        let (nord_id, nord_css, nord_modes) = build_builtin_spotify_tui_css("nord");
+        assert_eq!(nord_id, "nord");
+        assert_eq!(nord_modes, vec!["dark".to_string()]);
+        assert!(nord_css.contains(":root[data-skin=\"spotify-tui\"]"));
+        assert!(!nord_css.contains("[data-mode=\"light\"]"));
+    }
+
+    #[test]
+    fn example_solarized_tui_skin_ingests_cleanly() {
+        let dir = temp_dir("example_solarized");
+        let cache = dir.join("cache");
+        let example_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("skins")
+            .join("solarized-tui");
+        let rec = ingest_skin_folder(&example_dir, &cache).expect("solarized-tui ingests cleanly");
+        assert_eq!(rec.manifest.id, "solarized-tui");
+        assert_eq!(rec.manifest.base_layout, "tui");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn valid_tdskin_with_single_wrapper_folder_ingests_cleanly() {
+        let dir = temp_dir("wrapper_folder");
+        let cache = dir.join("cache");
+        let z = dir.join("wrapped.zip");
+        let skin_css = br#"[data-slot="playerbar"] { border-top: 1px solid var(--accent); }"#;
+        build_zip(
+            &z,
+            &[
+                ("solarized-tui/manifest.json", valid_manifest_json().as_bytes()),
+                ("solarized-tui/skin.css", skin_css),
+            ],
+        );
+
+        let inspected = inspect_skin_zip(&z).expect("wrapped zip inspects cleanly");
+        assert_eq!(inspected.id, "test-skin");
+        let rec = ingest_skin_zip(&z, &cache).expect("wrapped zip ingests cleanly");
+        assert_eq!(rec.manifest.id, "test-skin");
         let _ = fs::remove_dir_all(&dir);
     }
 }

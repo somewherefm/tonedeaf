@@ -1,0 +1,56 @@
+{
+  "id": "solarized-tui",
+  "name": "Solarized TUI",
+  "author": "tonedeaf",
+  "version": "1.0.0",
+  "description": "Example external .tdskin pack targeting the TUI structural layout with paired Solarized Dark & Light schemes.",
+  "api_version": 1,
+  "base_layout": "tui",
+  "custom_css": "skin.css",
+  "schemes": [
+    {
+      "id": "solarized",
+      "name": "Solarized",
+      "modes": ["dark", "light"],
+      "dark": {
+        "bg-canvas": "#002b36",
+        "bg-sidebar": "#002b36",
+        "bg-surface": "#073642",
+        "bg-surface-hover": "#0b4656",
+        "border-subtle": "#586e75",
+        "text-primary": "#93a1a1",
+        "text-secondary": "#657b83",
+        "accent": "#859900",
+        "accent-soft": "rgba(133, 153, 0, 0.16)",
+        "border-width": "1px",
+        "radius-card": "0px",
+        "radius-control": "0px",
+        "shadow-card": "none"
+      },
+      "light": {
+        "bg-canvas": "#fdf6e3",
+        "bg-sidebar": "#fdf6e3",
+        "bg-surface": "#eee8d5",
+        "bg-surface-hover": "#e4ddc8",
+        "border-subtle": "#93a1a1",
+        "text-primary": "#586e75",
+        "text-secondary": "#839496",
+        "accent": "#268bd2",
+        "accent-soft": "rgba(38, 139, 210, 0.15)",
+        "border-width": "1px",
+        "radius-card": "0px",
+        "radius-control": "0px",
+        "shadow-card": "none"
+      }
+    }
+  ],
+  "parameters": [
+    {
+      "id": "cover",
+      "label": "Cover Art",
+      "type": "select",
+      "default": "ascii",
+      "options": ["off", "ascii", "normal"]
+    }
+  ]
+}

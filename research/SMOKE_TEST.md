@@ -29,6 +29,13 @@ Run this checklist on the **Clean** skin before merging any milestone branch int
 
 ## 5. Skin Engine & Settings (Milestone A+)
 - [x] `Settings → Appearance → Skinpacks` lists built-in `Clean` skin and switches palettes (`Default Clean`, `Rose Pine`, `Catppuccin`, `Gruvbox`, `Tokyo Night`) + `Light / Dark / System` with zero flicker.
-- [ ] Importing a local `.tdskin` shows the **First-Install Warning** with name, author, version, and SHA-256 before installation.
-- [ ] Invalid/malicious `.tdskin` (zip-slip, SVG asset, unknown token, `@import` CSS) is rejected with a clear error message.
-- [ ] Enabling **Developer Mode** reloads modified skins in `skins/` cleanly via `skins-cache`.
+- [x] Importing a local `.tdskin` shows the **First-Install Warning** with name, author, version, and SHA-256 before installation.
+- [x] Invalid/malicious `.tdskin` (zip-slip, SVG asset, unknown token, `@import` CSS) is rejected with a clear error message.
+- [x] Enabling **Developer Mode** reloads modified skins in `skins/` cleanly via `skins-cache`.
+
+## 6. Spotify TUI Structural Skin (Milestone B)
+- [x] Switching `Settings → Appearance → Skinpacks → Active Skin` to **Spotify TUI** switches to the monospace `1px`-bordered TUI layout with **Rose Pine** as the default scheme and `Cover Art: off`.
+- [x] Toggling `Theme Mode` between `Dark` and `Light` on `Rose Pine` / `Gruvbox` / `Catppuccin` / `Tokyo Night` switches between dark and light terminal palettes cleanly.
+- [x] Selecting dark-only schemes (**Nord**, **Dracula**, **Spotify**) locks `Theme Mode` to `Dark` and disables the selector.
+- [x] Changing `Cover Art` parameter between `off`, `ascii`, and `normal` updates the sidebar cover pane, TUI album table/grid, and Fullscreen Now Playing (`Ctrl + L`).
+- [x] TUI shortcuts (`1`–`6`, `,`, `/`, `j`/`k`, `Enter`, `q`, `?`) work when not typing in inputs, do not trigger while typing in Search, and do not conflict with `Space` / `S` / `R` / `M`.

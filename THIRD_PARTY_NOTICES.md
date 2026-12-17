@@ -32,3 +32,9 @@
 | `lucide-react` | Vector icons | ISC |
 | `tailwindcss` / `@tailwindcss/vite` | Utility CSS styling | MIT |
 | `vite` / `typescript` | Build tooling & type-checking | MIT / Apache-2.0 |
+
+## Bundled Fonts
+
+| Font | Author | Purpose | License |
+|---|---|---|---|
+| `Asciid` (`public/fonts/asciid.woff`) | xero harrison (`fontvir.us`) | ASCII display header typeface for the Spotify TUI skin | Freeware (100% Free) |

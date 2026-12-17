@@ -83,7 +83,7 @@ export function TrackTable({ title, tracks, emptyMessage }: TrackTableProps) {
               borderColor: "var(--border-subtle)",
             }}
           >
-            <div className="w-9 shrink-0" />
+            <div data-slot="cover-spacer" className="w-9 shrink-0" />
             <div className="flex min-w-0 flex-1 items-center gap-3">
               {renderSortHeader("title", "Title")}
               <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>

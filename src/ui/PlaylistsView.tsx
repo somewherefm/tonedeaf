@@ -110,8 +110,14 @@ export function PlaylistsView() {
                 </button>
               </form>
             ) : (
-              <div className="flex items-center gap-3">
-                <h2 className="text-3xl font-bold tracking-tight">{playlist.name}</h2>
+              <div>
+                <span data-slot="entity-type-label" className="hidden text-xs font-medium">
+                  Playlist
+                </span>
+                <div className="flex items-center gap-3">
+                  <h2 data-slot="entity-title" className="text-3xl font-bold tracking-tight">
+                    {playlist.name}
+                  </h2>
                 <button
                   type="button"
                   onClick={() => {
@@ -131,6 +137,7 @@ export function PlaylistsView() {
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
+                </div>
               </div>
             )}
 
