@@ -1,6 +1,19 @@
-import { ArrowLeft, Globe, Heart, Pencil, Play, Shuffle } from "lucide-react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Cloud,
+  Download,
+  Globe,
+  HardDrive,
+  Heart,
+  Loader2,
+  Pencil,
+  Play,
+  Shuffle,
+} from "lucide-react";
 import { useContextMenuStore } from "../core/contextMenuStore";
 import { formatAlbumRuntime, formatDurationMs } from "../core/format";
+import { useGdriveStore } from "../core/gdriveStore";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
 import { CoverArt } from "./CoverArt";
@@ -13,9 +26,12 @@ export function AlbumDetail() {
   const closeAlbum = useLibraryStore((s) => s.closeAlbum);
   const toggleFavourite = useLibraryStore((s) => s.toggleFavourite);
   const playTracks = usePlayerStore((s) => s.playTracks);
+  const activeSection = usePlayerStore((s) => s.activeSection);
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const openTrackMenu = useContextMenuStore((s) => s.openTrackMenu);
+  const pinProgress = useGdriveStore((s) => s.pinProgress);
+  const pinAlbum = useGdriveStore((s) => s.pinAlbum);
 
   if (!detail) return null;
 
@@ -33,7 +49,11 @@ export function AlbumDetail() {
         className="mb-6 inline-flex items-center gap-1.5 text-xs font-medium opacity-75 hover:opacity-100"
       >
         <ArrowLeft className="h-3.5 w-3.5" />
-        Back to Albums
+        {activeSection === "recent"
+          ? "Back to Recently Added"
+          : activeSection === "gdrive"
+          ? "Back to Google Drive"
+          : "Back to Albums"}
       </button>
 
       <div className="flex flex-col gap-6 sm:flex-row sm:items-end">
@@ -85,30 +105,66 @@ export function AlbumDetail() {
               <Shuffle className="h-4 w-4" />
               Shuffle
             </button>
-            <button
-              type="button"
-              onClick={() => void openAlbumEditor(album.id)}
-              title={
-                album.title === "Unknown Album" ||
+            {album.source_kind !== "local" && (
+              <button
+                type="button"
+                disabled={Boolean(pinProgress?.active)}
+                onClick={() => void pinAlbum(album.id, !album.is_pinned_offline)}
+                className="inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors hover:bg-[var(--bg-surface-hover)] disabled:opacity-60"
+                style={{
+                  backgroundColor: album.is_pinned_offline
+                    ? "var(--accent-soft)"
+                    : "var(--bg-surface)",
+                  borderColor: album.is_pinned_offline ? "var(--accent)" : "var(--border-subtle)",
+                  color: album.is_pinned_offline ? "var(--accent)" : undefined,
+                }}
+              >
+                {pinProgress?.active ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>
+                      Downloading {pinProgress.completed + 1}/{pinProgress.total}
+                    </span>
+                  </>
+                ) : album.is_pinned_offline ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>Pinned Offline</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-4 w-4" />
+                    <span>Keep Offline</span>
+                  </>
+                )}
+              </button>
+            )}
+            {album.source_kind !== "gdrive" && (
+              <button
+                type="button"
+                onClick={() => void openAlbumEditor(album.id)}
+                title={
+                  album.title === "Unknown Album" ||
+                  album.artist === "Unknown Artist" ||
+                  tracks.some((t) => t.artist === "Unknown Artist")
+                    ? "Identify / Edit Info"
+                    : "Edit Info"
+                }
+                className="flex h-9 w-9 items-center justify-center rounded-full border transition-colors hover:bg-[var(--bg-surface-hover)]"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                {album.title === "Unknown Album" ||
                 album.artist === "Unknown Artist" ||
-                tracks.some((t) => t.artist === "Unknown Artist")
-                  ? "Identify / Edit Info"
-                  : "Edit Info"
-              }
-              className="flex h-9 w-9 items-center justify-center rounded-full border transition-colors hover:bg-[var(--bg-surface-hover)]"
-              style={{
-                backgroundColor: "var(--bg-surface)",
-                borderColor: "var(--border-subtle)",
-              }}
-            >
-              {album.title === "Unknown Album" ||
-              album.artist === "Unknown Artist" ||
-              tracks.some((t) => t.artist === "Unknown Artist") ? (
-                <Globe className="h-4 w-4" style={{ color: "var(--accent)" }} />
-              ) : (
-                <Pencil className="h-4 w-4" />
-              )}
-            </button>
+                tracks.some((t) => t.artist === "Unknown Artist") ? (
+                  <Globe className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                ) : (
+                  <Pencil className="h-4 w-4" />
+                )}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -172,6 +228,20 @@ export function AlbumDetail() {
                         )}
                       </div>
 
+                      {track.source_kind === "gdrive" &&
+                        (track.cache_state === "pinned" ? (
+                          <span title="Pinned for offline" style={{ color: "var(--accent)" }}>
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          </span>
+                        ) : track.cache_state === "cached" ? (
+                          <span title="Cached locally" className="text-emerald-400 opacity-85">
+                            <HardDrive className="h-3.5 w-3.5" />
+                          </span>
+                        ) : (
+                          <span title="Streams from Google Drive" className="opacity-55">
+                            <Cloud className="h-3.5 w-3.5" />
+                          </span>
+                        ))}
                       <span
                         className="hidden rounded px-1.5 py-0.5 text-[10px] font-medium opacity-0 transition-opacity group-hover:opacity-100 sm:inline-block"
                         style={{

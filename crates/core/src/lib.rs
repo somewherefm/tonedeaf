@@ -1,5 +1,7 @@
 pub mod css_sanitizer;
 pub mod db;
+pub mod gdrive;
+pub mod gdrive_auth;
 pub mod library;
 pub mod lyrics;
 pub mod metadata_edit;

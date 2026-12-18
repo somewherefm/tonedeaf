@@ -58,6 +58,7 @@ pub struct PluginDescriptor {
 }
 
 pub const ONLINE_RADIO_PLUGIN_ID: &str = "online-radio";
+pub const GOOGLE_DRIVE_PLUGIN_ID: &str = "google-drive";
 
 pub fn default_plugin_allowlists() -> HashMap<String, Vec<String>> {
     let mut map = HashMap::new();
@@ -67,6 +68,13 @@ pub fn default_plugin_allowlists() -> HashMap<String, Vec<String>> {
             "all.api.radio-browser.info".to_string(),
             "*.api.radio-browser.info".to_string(),
             "*".to_string(),
+        ],
+    );
+    map.insert(
+        GOOGLE_DRIVE_PLUGIN_ID.to_string(),
+        vec![
+            "www.googleapis.com".to_string(),
+            "oauth2.googleapis.com".to_string(),
         ],
     );
     map
@@ -105,6 +113,38 @@ pub fn builtin_plugins(enabled_map: &HashMap<String, bool>) -> Vec<PluginDescrip
                 id: "radio-live-badge".to_string(),
                 label: "LIVE".to_string(),
             }],
+        },
+    },
+    PluginDescriptor {
+        id: GOOGLE_DRIVE_PLUGIN_ID.to_string(),
+        name: "Google Drive Cloud Library".to_string(),
+        version: "1.4.0".to_string(),
+        author: "tonedeaf".to_string(),
+        description: "Connect your personal Google Drive (read-only) to index, stream, and cache lossless music alongside local folders with zero external server.".to_string(),
+        builtin: true,
+        enabled: *enabled_map.get(GOOGLE_DRIVE_PLUGIN_ID).unwrap_or(&false),
+        default_allowed_hosts: vec![
+            "www.googleapis.com".to_string(),
+            "oauth2.googleapis.com".to_string(),
+        ],
+        contributions: PluginContributions {
+            sidebar_items: vec![SidebarItemContribution {
+                id: "gdrive-nav".to_string(),
+                label: "Google Drive".to_string(),
+                icon: "cloud".to_string(),
+                section: "gdrive".to_string(),
+                shortcut_hint: Some("8".to_string()),
+            }],
+            views: vec![ViewContribution {
+                id: "gdrive".to_string(),
+                title: "Google Drive".to_string(),
+            }],
+            settings_sections: vec![SettingsSectionContribution {
+                id: "gdrive".to_string(),
+                label: "Google Drive".to_string(),
+            }],
+            context_menu_actions: vec![],
+            now_playing_badges: vec![],
         },
     }]
 }

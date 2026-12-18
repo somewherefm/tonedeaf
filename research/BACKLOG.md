@@ -1,0 +1,21 @@
+# tonedeaf Backlog
+
+> Post–Google Drive Cloud Library roadmap and feature ideas.
+
+## Feature Ideas (from Inspirations)
+- [ ] **Non-destructive Track Clips / Cut** *(inspired by Mixtape)*: Waveform range editor with **Keep** (play only selected range) and **Cut** (skip selected range during playback), **Preview**, and a dedicated **Clips** tab stored in SQLite without modifying original audio files.
+- [ ] **CD Shelf & Spinning CD / Visualizer Modes** *(inspired by CDPlayer)*: `Grid | CD Shelf` view toggle in *Albums* (wooden shelves, A–Z dividers, jewel-case overlay) plus Spinning CD (with flip-to-data-side) and album-colored bar visualizer in Fullscreen Now Playing.
+- [ ] **DJ Transition Editor / AutoMix** *(inspired by Mochy)*: Visual transition editor between consecutive tracks with overlapping waveforms, BPM detection & Beat-Match toggle (WSOLA), synced lyrics at the splice point, draggable **Mix** & **HPF** automation curves, presets, preview, and per-playlist saved transitions.
+
+## Structural Skinpacks (Desktop & future Android)
+- [ ] **Winamp / Nextamp** classic skinpack (LED clock, spectrum bars, marquee, collapsible 10-band EQ deck, tabbed library/radio/podcast panel).
+- [ ] **Auraloom-inspired** skinpacks (*Vinyl*, *Neumorphic*, *Cupid* retro desktop window).
+- [ ] **CD Hi-Fi Deck** skinpack.
+- [ ] **Deckade / ClickWheel** retro tactile skinpacks.
+
+## Platform, Plugins & Ecosystem
+- [ ] **Milestone D — Free Community Marketplace** (`somewherefm/tonedeaf-marketplace`) with SHA-256 verification for skins & plugins.
+- [ ] **Online Radio Catalogue Upgrade** (richer station discovery/browsing beyond initial Radio-Browser preset list).
+- [ ] **Online Streaming Plugin** (opt-in e.g. YT Music / InnerTube) + **Playlist Import** (Spotify / YT Music).
+- [ ] **Music Map** (Melodex-inspired visual library map), **Recommendation Algorithm**, and **Audiobook / Podcast Plugins**.
+- [ ] **Android Companion (`v2.0`)** powered by `crates/core` + Media3 (reusing `gdrive://` cloud streaming and `.tdskin` skinpacks).

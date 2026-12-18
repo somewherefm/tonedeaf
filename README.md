@@ -50,6 +50,7 @@
 - **Spotify TUI Structural Skin:** Built-in text-first terminal layout inspired by `spotify-tui` & Spicetify `text`, featuring `1px`-bordered panes, `Asciid` display headers on opened Albums/Artists/Playlists, 7 authentic colour schemes (`Rose Pine`, `Gruvbox`, `Catppuccin`, `Tokyo Night`, plus dark-only `Nord`, `Dracula`, `Spotify`), configurable `Cover Art` (`off` | `ascii` | `normal`), and vim-style keyboard shortcuts (`1–6`, `,`, `/`, `j`/`k`, `q`, `?`).
 - **Plugins Engine & Network Controls:** Plain-data plugin contributions (`Settings → Plugins`, all optional plugins default OFF), master **Offline Mode** (`Settings → Network`), per-plugin host allowlists, and a privacy-safe **Network Activity Log** (host, purpose, bytes — never full URLs/tokens).
 - **Online Radio (`Radio-Browser.info`):** Opt-in live Icecast/Shoutcast streaming through Symphonia with ICY `StreamTitle` metadata, isolated `radio_favourites` & `radio_history`, and seamless `"Resume <album/track> at <time>"` handoff.
+- **Personal Google Drive Cloud Library:** Opt-in read-only OAuth 2.0 PKCE connection to your own Google Drive (with tokens stored in Windows Credential Manager), header-only `Range` tag scanning, local-over-cloud deduplication, 64 KB range-cached FLAC streaming with gapless pre-warming, rolling LRU cache, and **Keep Offline** track/album pinning.
 - **Native Windows Hooks:** System Media Transport Controls (SMTC), taskbar thumbnail transport buttons & live `Artist – Title` preview, hardware media keys, and single-instance `"Open With"` file associations.
 
 ## Keyboard Shortcuts
@@ -111,7 +112,7 @@ Download `tonedeaf_1.3.0_x64-setup.exe` (installer) or `tonedeaf_1.3.0_x64-porta
 ## Roadmap
 - **v1.2 (Shipped):** Skin Engine (`.tdskin` + hardened CSSOM sanitizer) & Spotify TUI structural skin
 - **v1.3 (Shipped):** Plugins Engine, Network/Offline controls & Online Radio (`Radio-Browser.info`)
-- **v1.4:** Free Community Marketplace (`somewherefm/tonedeaf-marketplace`)
+- **v1.4 (In Progress):** Personal Google Drive Cloud Library + Free Community Marketplace (`somewherefm/tonedeaf-marketplace`)
 - **v2.0:** Android companion powered by `crates/core` + Media3
 
 ## License

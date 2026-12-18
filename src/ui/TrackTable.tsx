@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, Heart } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle2, Cloud, HardDrive, Heart } from "lucide-react";
 import { useRef } from "react";
 import { useContextMenuStore } from "../core/contextMenuStore";
 import { formatDurationMs } from "../core/format";
@@ -157,6 +157,20 @@ export function TrackTable({ title, tracks, emptyMessage }: TrackTableProps) {
                       {track.album}
                     </p>
 
+                    {track.source_kind === "gdrive" &&
+                      (track.cache_state === "pinned" ? (
+                        <span title="Pinned for offline" style={{ color: "var(--accent)" }}>
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        </span>
+                      ) : track.cache_state === "cached" ? (
+                        <span title="Cached locally" className="text-emerald-400 opacity-85">
+                          <HardDrive className="h-3.5 w-3.5" />
+                        </span>
+                      ) : (
+                        <span title="Streams from Google Drive" className="opacity-55">
+                          <Cloud className="h-3.5 w-3.5" />
+                        </span>
+                      ))}
                     <span
                       className="hidden w-16 text-center text-[10px] font-medium opacity-0 transition-opacity group-hover:opacity-100 sm:inline-block"
                       style={{ color: "var(--text-secondary)" }}

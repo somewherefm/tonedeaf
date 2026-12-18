@@ -1,6 +1,9 @@
+use crate::gdrive_stream::{complete_cache_path, CloudMediaResolver, RangeCachedMediaSource};
 use opus_decoder::OpusDecoder;
 use std::fs::File;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer, SignalSpec};
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -68,6 +71,57 @@ impl OpenedDecoder {
             hint.with_extension(ext);
         }
         Self::open_from_mss(mss, hint, true, local_path)
+    }
+
+    pub fn open_with_resolver(
+        uri: &str,
+        resolver: Option<&Arc<dyn CloudMediaResolver>>,
+        buffering_flag: Arc<AtomicBool>,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Self, CoreError> {
+        if !uri.starts_with("gdrive://") {
+            return Self::open(uri);
+        }
+
+        let resolver = resolver.ok_or_else(|| {
+            CoreError::Audio("Google Drive cloud resolver is not configured".to_string())
+        })?;
+        let spec = resolver.resolve(uri)?;
+        let complete_path = complete_cache_path(&spec.cache_dir, &spec.remote_id, &spec.extension);
+        if complete_path.exists() {
+            let size_ok = complete_path
+                .metadata()
+                .map(|m| spec.file_size == 0 || m.len() == spec.file_size)
+                .unwrap_or(false);
+            if size_ok {
+                let file = File::open(&complete_path).map_err(|e| {
+                    CoreError::Audio(format!(
+                        "failed to open cached cloud file '{}': {e}",
+                        complete_path.display()
+                    ))
+                })?;
+                let mss = MediaSourceStream::new(Box::new(file), Default::default());
+                let mut hint = Hint::new();
+                if !spec.extension.is_empty() {
+                    hint.with_extension(&spec.extension);
+                }
+                let label = complete_path.to_string_lossy().to_string();
+                return Self::open_from_mss(mss, hint, true, &label);
+            }
+        }
+
+        let source = RangeCachedMediaSource::open(
+            spec.clone(),
+            Arc::clone(resolver),
+            buffering_flag,
+            cancel,
+        )?;
+        let mss = MediaSourceStream::new(Box::new(source), Default::default());
+        let mut hint = Hint::new();
+        if !spec.extension.is_empty() {
+            hint.with_extension(&spec.extension);
+        }
+        Self::open_from_mss(mss, hint, true, uri)
     }
 
     pub fn open_stream(

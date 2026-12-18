@@ -122,6 +122,10 @@ pub trait AudioBackend: Send + Sync {
     fn live_stream_state(&self) -> LiveStreamSnapshot {
         LiveStreamSnapshot::default()
     }
+
+    fn is_buffering(&self) -> bool {
+        false
+    }
 }
 
 /// Platform-agnostic local storage scanner.

@@ -1,11 +1,13 @@
 import {
   ArrowLeft,
+  Camera,
   Download,
   GripVertical,
   Heart,
   Pencil,
   Play,
   Plus,
+  RotateCcw,
   Shuffle,
   Trash2,
   Upload,
@@ -26,6 +28,8 @@ export function PlaylistsView() {
   const closePlaylist = useLibraryStore((s) => s.closePlaylist);
   const createPlaylist = useLibraryStore((s) => s.createPlaylist);
   const renamePlaylist = useLibraryStore((s) => s.renamePlaylist);
+  const pickPlaylistCover = useLibraryStore((s) => s.pickPlaylistCover);
+  const removePlaylistCover = useLibraryStore((s) => s.removePlaylistCover);
   const deletePlaylist = useLibraryStore((s) => s.deletePlaylist);
   const removePlaylistTrack = useLibraryStore((s) => s.removePlaylistTrack);
   const movePlaylistTrack = useLibraryStore((s) => s.movePlaylistTrack);
@@ -76,9 +80,29 @@ export function PlaylistsView() {
         </button>
 
         <div className="flex flex-col gap-6 sm:flex-row sm:items-end">
-          <div className="w-44 shrink-0 overflow-hidden rounded-xl shadow-md">
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const updated = await pickPlaylistCover(playlist.id);
+                if (updated) {
+                  setStatusBanner("Updated playlist cover");
+                  setTimeout(() => setStatusBanner(null), 2500);
+                }
+              } catch (err) {
+                setStatusBanner(String(err));
+                setTimeout(() => setStatusBanner(null), 4000);
+              }
+            }}
+            className="group relative aspect-square w-44 shrink-0 overflow-hidden rounded-xl shadow-md focus:outline-none"
+            title={playlist.cover_hash ? "Change Playlist Cover" : "Upload Playlist Cover"}
+          >
             <CoverArt hash={playlist.cover_hash} alt={playlist.name} size={800} />
-          </div>
+            <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/55 text-xs font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
+              <Camera className="h-5 w-5" />
+              <span>{playlist.cover_hash ? "Change Cover" : "Upload Cover"}</span>
+            </span>
+          </button>
 
           <div className="min-w-0 flex-1 space-y-2">
             {renaming ? (
@@ -190,6 +214,21 @@ export function PlaylistsView() {
                 <Download className="h-3.5 w-3.5" />
                 Export .m3u8
               </button>
+              {playlist.has_custom_cover && (
+                <button
+                  type="button"
+                  onClick={() => void removePlaylistCover(playlist.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium hover:bg-[var(--bg-surface-hover)]"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                  title="Reset to default track artwork"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset Cover
+                </button>
+              )}
             </div>
             {statusBanner && (
               <p className="pt-1 text-xs font-medium" style={{ color: "var(--accent)" }}>

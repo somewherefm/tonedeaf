@@ -185,7 +185,7 @@ fn find_artist_cover_bytes(dir: &Path) -> Option<Vec<u8>> {
     )
 }
 
-fn normalize_loose_name(value: &str) -> String {
+pub(crate) fn normalize_loose_name(value: &str) -> String {
     value
         .chars()
         .filter(|c| c.is_alphanumeric())
@@ -258,32 +258,11 @@ fn parse_replaygain_peak(tag: &Tag, key: ItemKey) -> Option<f64> {
     tag.get_string(&key)?.trim().parse::<f64>().ok()
 }
 
-fn extract_track_metadata_inner(
-    path: &Path,
-    include_folder_cover: bool,
-) -> (ExtractedTrack, Option<String>) {
-    let mut track = fallback_metadata(path);
-
-    let probe = match Probe::open(path) {
-        Ok(p) => p.options(ParseOptions::new().read_properties(true)),
-        Err(e) => {
-            if include_folder_cover {
-                track.cover_bytes = find_folder_cover(path);
-            }
-            return (track, Some(format!("open failed: {e}")));
-        }
-    };
-
-    let tagged_file = match probe.read() {
-        Ok(tf) => tf,
-        Err(e) => {
-            if include_folder_cover {
-                track.cover_bytes = find_folder_cover(path);
-            }
-            return (track, Some(format!("unreadable audio tags/container: {e}")));
-        }
-    };
-
+fn apply_tagged_file(
+    track: &mut ExtractedTrack,
+    tagged_file: &lofty::file::TaggedFile,
+    read_cover_art: bool,
+) {
     let props = tagged_file.properties();
     track.duration_ms = props.duration().as_millis() as u64;
     track.bitrate_kbps = props.audio_bitrate();
@@ -323,19 +302,107 @@ fn extract_track_metadata_inner(
             track.is_compilation = matches!(comp.trim(), "1" | "true" | "True" | "yes");
         }
 
-        let embedded_cover = tag
-            .pictures()
-            .iter()
-            .find(|p| p.pic_type() == PictureType::CoverFront)
-            .or_else(|| tag.pictures().first())
-            .map(|p| p.data().to_vec());
-
-        if embedded_cover.is_some() {
-            track.cover_bytes = embedded_cover;
-        } else if include_folder_cover {
-            track.cover_bytes = find_folder_cover(path);
+        if read_cover_art {
+            track.cover_bytes = tag
+                .pictures()
+                .iter()
+                .find(|p| p.pic_type() == PictureType::CoverFront)
+                .or_else(|| tag.pictures().first())
+                .map(|p| p.data().to_vec());
         }
-    } else if include_folder_cover {
+    }
+}
+
+pub(crate) fn extract_track_metadata_from_reader<R: std::io::Read + std::io::Seek>(
+    reader: R,
+    file_name: &str,
+    parent_folder_name: &str,
+    read_cover_art: bool,
+) -> (ExtractedTrack, Option<String>) {
+    let p = Path::new(file_name);
+    let title = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Unknown Track")
+        .to_string();
+    let album = if parent_folder_name.trim().is_empty() {
+        "Unknown Album".to_string()
+    } else {
+        parent_folder_name.trim().to_string()
+    };
+    let mut track = ExtractedTrack {
+        title,
+        artist: "Unknown Artist".to_string(),
+        album_artist: None,
+        album,
+        genre: None,
+        year: None,
+        track_number: None,
+        disc_number: None,
+        duration_ms: 0,
+        codec: codec_from_path(p),
+        bitrate_kbps: None,
+        sample_rate: None,
+        channels: None,
+        replaygain_track_db: None,
+        replaygain_track_peak: None,
+        replaygain_album_db: None,
+        replaygain_album_peak: None,
+        is_compilation: false,
+        cover_bytes: None,
+    };
+
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let file_type = lofty::file::FileType::from_ext(ext);
+    let probe = match file_type {
+        Some(ft) => Probe::with_file_type(reader, ft),
+        None => match Probe::new(reader).guess_file_type() {
+            Ok(guessed) => guessed,
+            Err(e) => return (track, Some(format!("format guess failed: {e}"))),
+        },
+    };
+    let probe = probe.options(
+        ParseOptions::new()
+            .read_properties(true)
+            .read_cover_art(read_cover_art),
+    );
+    let tagged_file = match probe.read() {
+        Ok(tf) => tf,
+        Err(e) => return (track, Some(format!("unreadable audio tags/container: {e}"))),
+    };
+    apply_tagged_file(&mut track, &tagged_file, read_cover_art);
+    (track, None)
+}
+
+fn extract_track_metadata_inner(
+    path: &Path,
+    include_folder_cover: bool,
+) -> (ExtractedTrack, Option<String>) {
+    let mut track = fallback_metadata(path);
+
+    let probe = match Probe::open(path) {
+        Ok(p) => p.options(ParseOptions::new().read_properties(true)),
+        Err(e) => {
+            if include_folder_cover {
+                track.cover_bytes = find_folder_cover(path);
+            }
+            return (track, Some(format!("open failed: {e}")));
+        }
+    };
+
+    let tagged_file = match probe.read() {
+        Ok(tf) => tf,
+        Err(e) => {
+            if include_folder_cover {
+                track.cover_bytes = find_folder_cover(path);
+            }
+            return (track, Some(format!("unreadable audio tags/container: {e}")));
+        }
+    };
+
+    apply_tagged_file(&mut track, &tagged_file, true);
+    if track.cover_bytes.is_none() && include_folder_cover {
         track.cover_bytes = find_folder_cover(path);
     }
 
@@ -391,7 +458,7 @@ fn write_cover_thumbnails(bytes: &[u8], hash: &str, dir_300: &Path, dir_800: &Pa
 }
 
 /// Thread-safe scan-wide cover deduplication cache (both SHA-256 hash cache and per-folder image cache).
-struct CoverCacheContext {
+pub(crate) struct CoverCacheContext {
     dir_300: PathBuf,
     dir_800: PathBuf,
     known_hashes: Mutex<HashSet<String>>,
@@ -400,7 +467,7 @@ struct CoverCacheContext {
 }
 
 impl CoverCacheContext {
-    fn new(cache_dir: &Path) -> Self {
+    pub(crate) fn new(cache_dir: &Path) -> Self {
         let dir_300 = cache_dir.join("300");
         let dir_800 = cache_dir.join("800");
         let _ = fs::create_dir_all(&dir_300);
@@ -429,7 +496,7 @@ impl CoverCacheContext {
         }
     }
 
-    fn ensure_cached(&self, bytes: &[u8]) -> Option<String> {
+    pub(crate) fn ensure_cached(&self, bytes: &[u8]) -> Option<String> {
         if bytes.is_empty() {
             return None;
         }
@@ -769,7 +836,7 @@ pub(crate) fn ensure_artist(conn: &Connection, name: &str) -> Result<i64, CoreEr
     Ok(conn.last_insert_rowid())
 }
 
-fn ensure_artist_cached(
+pub(crate) fn ensure_artist_cached(
     conn: &Connection,
     cache: &mut HashMap<String, i64>,
     name: &str,
@@ -794,7 +861,7 @@ fn ensure_artist_cached(
     Ok(id)
 }
 
-fn ensure_album_cached(
+pub(crate) fn ensure_album_cached(
     conn: &Connection,
     cache: &mut HashMap<(String, i64), (i64, Option<String>)>,
     title: &str,
@@ -837,7 +904,7 @@ fn ensure_album_cached(
     Ok(id)
 }
 
-fn upsert_fts_track(
+pub(crate) fn upsert_fts_track(
     conn: &Connection,
     track_id: i64,
     title: &str,
@@ -910,7 +977,9 @@ pub fn scan_library<F>(
 where
     F: FnMut(ScanProgress),
 {
-    let mut folder_stmt = conn.prepare("SELECT id, path FROM music_folders ORDER BY id ASC")?;
+    let mut folder_stmt = conn.prepare(
+        "SELECT id, path FROM music_folders WHERE source_kind = 'local' ORDER BY id ASC",
+    )?;
     let folders: Vec<(i64, String)> = folder_stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<Vec<_>, _>>()?;
@@ -928,7 +997,7 @@ where
     let mut existing_by_path: HashMap<String, ExistingTrackRow> = HashMap::new();
     {
         let mut stmt = conn.prepare(
-            "SELECT id, folder_id, path_norm, file_size, mtime, is_missing FROM tracks",
+            "SELECT id, folder_id, path_norm, file_size, mtime, is_missing FROM tracks WHERE source_kind = 'local'",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -1417,7 +1486,7 @@ fn push_candidate_dir(
     }
 }
 
-fn match_artist_dir_name(
+pub(crate) fn match_artist_dir_name(
     dir_name: &str,
     exact_name_to_artist: &HashMap<String, i64>,
     loose_name_to_artists: &HashMap<String, Vec<i64>>,
@@ -1505,7 +1574,7 @@ fn refresh_artist_covers(
             "SELECT t.folder_id, t.path, al.artist_id
              FROM tracks t
              JOIN albums al ON al.id = t.album_id
-             WHERE t.is_missing = 0",
+             WHERE t.is_missing = 0 AND t.source_kind = 'local'",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((

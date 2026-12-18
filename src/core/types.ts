@@ -1,6 +1,7 @@
 export type LibrarySection =
   | "home"
   | "stats"
+  | "recent"
   | "albums"
   | "artists"
   | "tracks"
@@ -8,6 +9,7 @@ export type LibrarySection =
   | "history"
   | "playlists"
   | "radio"
+  | "gdrive"
   | "settings";
 
 export type RightDrawerTab = "queue" | "lyrics";
@@ -117,6 +119,9 @@ export interface MusicFolder {
   id: number;
   path: string;
   last_scanned_at: number | null;
+  source_kind: "local" | "gdrive";
+  remote_id: string | null;
+  display_name: string | null;
 }
 
 export interface AlbumSummary {
@@ -128,6 +133,8 @@ export interface AlbumSummary {
   cover_hash: string | null;
   track_count: number;
   total_duration_ms: number;
+  source_kind: "local" | "gdrive" | "mixed";
+  is_pinned_offline: boolean;
 }
 
 export interface ArtistSummary {
@@ -157,6 +164,34 @@ export interface LibraryTrack {
   cover_hash: string | null;
   play_count: number;
   is_favourite: boolean;
+  source_kind: "local" | "gdrive";
+  remote_id: string | null;
+  cache_state: "local" | "remote" | "cached" | "pinned";
+}
+
+export interface GdriveStatus {
+  enabled: boolean;
+  client_id_configured: boolean;
+  client_id: string;
+  has_client_secret: boolean;
+  connected: boolean;
+  session_expired: boolean;
+  account_email: string | null;
+  cache_bytes_used: number;
+  cache_pinned_bytes: number;
+  cache_limit_bytes: number;
+}
+
+export interface GdriveFolderItem {
+  id: string;
+  name: string;
+}
+
+export interface GdrivePinProgress {
+  active: boolean;
+  completed: number;
+  total: number;
+  label: string;
 }
 
 export type TrackSummary = LibraryTrack;
@@ -234,6 +269,7 @@ export interface PlaylistSummary {
   track_count: number;
   total_duration_ms: number;
   cover_hash: string | null;
+  has_custom_cover?: boolean;
 }
 
 export interface PlaylistDetail {

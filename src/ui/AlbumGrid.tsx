@@ -1,7 +1,8 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { FolderPlus, Play } from "lucide-react";
+import { CheckCircle2, Cloud, FolderPlus, Play, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useContextMenuStore } from "../core/contextMenuStore";
+import { useGdriveStore } from "../core/gdriveStore";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
 import { useThemeStore } from "../core/themeStore";
@@ -9,8 +10,15 @@ import type { AlbumSort, AlbumSummary } from "../core/types";
 import { CoverArt } from "./CoverArt";
 import { CustomSelect } from "./CustomControls";
 
-export function AlbumGrid() {
+interface AlbumGridProps {
+  mode?: "all" | "recent" | "gdrive";
+}
+
+type SourceFilter = "all" | "local" | "gdrive" | "pinned";
+
+export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
   const albums = useLibraryStore((s) => s.albums);
+  const recentAlbums = useLibraryStore((s) => s.recentAlbums);
   const albumSort = useLibraryStore((s) => s.albumSort);
   const setAlbumSort = useLibraryStore((s) => s.setAlbumSort);
   const openAlbum = useLibraryStore((s) => s.openAlbum);
@@ -19,7 +27,42 @@ export function AlbumGrid() {
   const density = useThemeStore((s) => s.density);
   const setDensity = useThemeStore((s) => s.setDensity);
   const playAlbum = usePlayerStore((s) => s.playAlbum);
+  const setActiveSection = usePlayerStore((s) => s.setActiveSection);
   const openAlbumMenu = useContextMenuStore((s) => s.openAlbumMenu);
+  const gdriveSyncing = useGdriveStore((s) => s.syncing);
+  const syncDriveNow = useGdriveStore((s) => s.syncNow);
+
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [gdrivePinnedOnly, setGdrivePinnedOnly] = useState(false);
+
+  const hasCloudAlbums = useMemo(
+    () => albums.some((a) => a.source_kind !== "local"),
+    [albums]
+  );
+
+  const baseAlbums = useMemo(() => {
+    if (mode === "recent") return recentAlbums;
+    if (mode === "gdrive") return albums.filter((a) => a.source_kind !== "local");
+    return albums;
+  }, [mode, albums, recentAlbums]);
+
+  const displayedAlbums = useMemo(() => {
+    if (mode === "gdrive") {
+      return gdrivePinnedOnly
+        ? baseAlbums.filter((a) => a.is_pinned_offline)
+        : baseAlbums;
+    }
+    if (sourceFilter === "local") {
+      return baseAlbums.filter((a) => a.source_kind === "local");
+    }
+    if (sourceFilter === "gdrive") {
+      return baseAlbums.filter((a) => a.source_kind !== "local");
+    }
+    if (sourceFilter === "pinned") {
+      return baseAlbums.filter((a) => a.is_pinned_offline);
+    }
+    return baseAlbums;
+  }, [mode, baseAlbums, sourceFilter, gdrivePinnedOnly]);
 
   const parentRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
@@ -42,7 +85,7 @@ export function AlbumGrid() {
       setScrollMargin(headerRef.current.offsetHeight);
     }
     return () => obs.disconnect();
-  }, [albums.length]);
+  }, [displayedAlbums.length]);
 
   const minCardWidth = density === "compact" ? 156 : 196;
   const gap = density === "compact" ? 16 : 22;
@@ -50,11 +93,11 @@ export function AlbumGrid() {
 
   const rows = useMemo(() => {
     const out: AlbumSummary[][] = [];
-    for (let i = 0; i < albums.length; i += columns) {
-      out.push(albums.slice(i, i + columns));
+    for (let i = 0; i < displayedAlbums.length; i += columns) {
+      out.push(displayedAlbums.slice(i, i + columns));
     }
     return out;
-  }, [albums, columns]);
+  }, [displayedAlbums, columns]);
 
   const cardWidth = Math.max(120, Math.floor((containerWidth - 64 - gap * (columns - 1)) / columns));
   const estimatedRowHeight = cardWidth + 56 + gap;
@@ -67,7 +110,28 @@ export function AlbumGrid() {
     overscan: 3,
   });
 
-  if (albums.length === 0) {
+  if (mode === "gdrive" && baseAlbums.length === 0) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+        <Cloud className="mb-3 h-10 w-10 opacity-40" />
+        <p className="text-base font-semibold">No Google Drive albums indexed yet</p>
+        <p className="mt-1 max-w-sm text-xs" style={{ color: "var(--text-secondary)" }}>
+          Connect your Google Drive account and link a music folder in Settings to browse and stream
+          your cloud albums here.
+        </p>
+        <button
+          type="button"
+          onClick={() => setActiveSection("settings")}
+          className="mt-5 inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90"
+          style={{ backgroundColor: "var(--accent)" }}
+        >
+          Open Google Drive Settings
+        </button>
+      </div>
+    );
+  }
+
+  if (baseAlbums.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center p-8 text-center">
         <p className="text-base font-semibold">Your library is empty</p>
@@ -89,33 +153,118 @@ export function AlbumGrid() {
     );
   }
 
+  const headerTitle =
+    mode === "recent" ? "Recently Added" : mode === "gdrive" ? "Google Drive" : "Albums";
+
   return (
     <div ref={parentRef} className="h-full overflow-y-auto px-8 py-6">
       <div
         ref={headerRef}
-        className="flex items-center justify-between pb-5"
+        className="flex flex-wrap items-center justify-between gap-3 pb-5"
       >
         <div className="flex items-baseline gap-3">
-          <h2 className="text-3xl font-bold tracking-tight">Albums</h2>
+          <h2 className="text-3xl font-bold tracking-tight">{headerTitle}</h2>
           <span className="text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
-            {albums.length}
+            {displayedAlbums.length}
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <CustomSelect<AlbumSort>
-            value={albumSort}
-            align="right"
-            ariaLabel="Sort albums"
-            className="w-36"
-            options={[
-              { value: "title", label: "Title" },
-              { value: "artist", label: "Artist" },
-              { value: "year", label: "Year" },
-              { value: "recent", label: "Recently Added" },
-            ]}
-            onChange={(val) => void setAlbumSort(val)}
-          />
+        <div className="flex flex-wrap items-center gap-2.5">
+          {mode === "gdrive" ? (
+            <>
+              <div
+                className="flex items-center rounded-lg border p-0.5 text-xs"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setGdrivePinnedOnly(false)}
+                  className="rounded-md px-2.5 py-1 font-medium transition-colors"
+                  style={{
+                    backgroundColor: !gdrivePinnedOnly ? "var(--accent)" : "transparent",
+                    color: !gdrivePinnedOnly ? "#ffffff" : "var(--text-secondary)",
+                  }}
+                >
+                  All Cloud
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGdrivePinnedOnly(true)}
+                  className="rounded-md px-2.5 py-1 font-medium transition-colors"
+                  style={{
+                    backgroundColor: gdrivePinnedOnly ? "var(--accent)" : "transparent",
+                    color: gdrivePinnedOnly ? "#ffffff" : "var(--text-secondary)",
+                  }}
+                >
+                  Pinned Offline
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={gdriveSyncing}
+                onClick={() => void syncDriveNow(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${gdriveSyncing ? "animate-spin" : ""}`} />
+                {gdriveSyncing ? "Syncing..." : "Sync Now"}
+              </button>
+            </>
+          ) : (
+            hasCloudAlbums && (
+              <div
+                className="flex items-center rounded-lg border p-0.5 text-xs"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                {(
+                  [
+                    ["all", "All"],
+                    ["local", "Local"],
+                    ["gdrive", "Google Drive"],
+                    ["pinned", "Pinned"],
+                  ] as [SourceFilter, string][]
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setSourceFilter(val)}
+                    className="rounded-md px-2.5 py-1 font-medium transition-colors"
+                    style={{
+                      backgroundColor: sourceFilter === val ? "var(--accent)" : "transparent",
+                      color: sourceFilter === val ? "#ffffff" : "var(--text-secondary)",
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )
+          )}
+
+          {mode !== "recent" && (
+            <CustomSelect<AlbumSort>
+              value={albumSort}
+              align="right"
+              ariaLabel="Sort albums"
+              className="w-36"
+              options={[
+                { value: "title", label: "Title" },
+                { value: "artist", label: "Artist" },
+                { value: "year", label: "Year" },
+                { value: "recent", label: "Recently Added" },
+              ]}
+              onChange={(val) => void setAlbumSort(val)}
+            />
+          )}
 
           <button
             type="button"
@@ -132,13 +281,32 @@ export function AlbumGrid() {
         </div>
       </div>
 
-      <div
-        style={{
-          height: `${virtualizer.getTotalSize()}px`,
-          width: "100%",
-          position: "relative",
-        }}
-      >
+      {displayedAlbums.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-20 text-center">
+          <p className="text-sm font-medium">No albums match this filter</p>
+          <button
+            type="button"
+            onClick={() => {
+              setSourceFilter("all");
+              setGdrivePinnedOnly(false);
+            }}
+            className="mt-3 rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)]"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            Show All
+          </button>
+        </div>
+      ) : (
+        <div
+          style={{
+            height: `${virtualizer.getTotalSize()}px`,
+            width: "100%",
+            position: "relative",
+          }}
+        >
         {virtualizer.getVirtualItems().map((virtualRow) => {
           const rowAlbums = rows[virtualRow.index];
           return (
@@ -165,6 +333,23 @@ export function AlbumGrid() {
                   >
                     <div className="relative overflow-hidden rounded-lg shadow-sm transition-transform duration-200 group-hover:scale-[1.02]">
                       <CoverArt hash={album.cover_hash} alt={album.title} size={300} />
+                      {album.source_kind !== "local" &&
+                        (album.is_pinned_offline ? (
+                          <span
+                            title="Pinned offline"
+                            className="absolute top-2 left-2 flex h-5 w-5 items-center justify-center rounded-full bg-black/65 backdrop-blur-xs"
+                            style={{ color: "var(--accent)" }}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          </span>
+                        ) : (
+                          <span
+                            title="Google Drive"
+                            className="absolute top-2 left-2 flex h-5 w-5 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-xs"
+                          >
+                            <Cloud className="h-3 w-3" />
+                          </span>
+                        ))}
                       <div
                         role="button"
                         tabIndex={0}
@@ -195,7 +380,8 @@ export function AlbumGrid() {
               </div>
           );
         })}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
