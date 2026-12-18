@@ -65,6 +65,9 @@ export function PlayerBar() {
   const loadDevices = usePlayerStore((s) => s.loadDevices);
   const selectDevice = usePlayerStore((s) => s.selectDevice);
   const setActiveSection = usePlayerStore((s) => s.setActiveSection);
+  const cloudBuffering = usePlayerStore((s) => s.cloudBuffering);
+  const playbackError = usePlayerStore((s) => s.playbackError);
+  const clearPlaybackError = usePlayerStore((s) => s.clearPlaybackError);
 
   const tracks = useLibraryStore((s) => s.tracks);
   const albums = useLibraryStore((s) => s.albums);
@@ -166,6 +169,26 @@ export function PlayerBar() {
         borderColor: "var(--border-subtle)",
       }}
     >
+      {playbackError && (
+        <div
+          className="absolute -top-9 left-1/2 z-30 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-t-lg border border-b-0 px-3 py-1 text-xs text-amber-300 shadow-sm"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "rgba(251, 191, 36, 0.45)",
+          }}
+        >
+          <span className="truncate">{playbackError}</span>
+          <button
+            type="button"
+            onClick={clearPlaybackError}
+            className="shrink-0 p-0.5 opacity-70 hover:opacity-100"
+            title="Dismiss"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {!radioActive && resumeSnapshot && (
         <div
           className="absolute -top-8 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-t-lg border border-b-0 px-3 py-1 text-xs shadow-sm"
@@ -257,18 +280,28 @@ export function PlayerBar() {
             </button>
 
             <div className="min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveSection("albums");
-                  void openAlbum(syncedTrack.album_id);
-                }}
-                onContextMenu={(e) => openTrackMenu(e, syncedTrack)}
-                className="block max-w-full truncate text-left text-sm font-medium leading-snug hover:underline"
-                style={{ color: "var(--text-primary)" }}
-              >
-                {syncedTrack.title}
-              </button>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSection("albums");
+                    void openAlbum(syncedTrack.album_id);
+                  }}
+                  onContextMenu={(e) => openTrackMenu(e, syncedTrack)}
+                  className="block min-w-0 max-w-full truncate text-left text-sm font-medium leading-snug hover:underline"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  {syncedTrack.title}
+                </button>
+                {cloudBuffering && (
+                  <span
+                    className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase text-white"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  >
+                    Buffering...
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => {

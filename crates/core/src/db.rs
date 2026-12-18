@@ -11,6 +11,9 @@ pub struct MusicFolder {
     pub id: i64,
     pub path: String,
     pub last_scanned_at: Option<i64>,
+    pub source_kind: String,
+    pub remote_id: Option<String>,
+    pub display_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +26,8 @@ pub struct AlbumSummary {
     pub cover_hash: Option<String>,
     pub track_count: i64,
     pub total_duration_ms: i64,
+    pub source_kind: String,
+    pub is_pinned_offline: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +63,9 @@ pub struct LibraryTrack {
     pub replaygain_track_peak: Option<f64>,
     pub replaygain_album_db: Option<f64>,
     pub replaygain_album_peak: Option<f64>,
+    pub source_kind: String,
+    pub remote_id: Option<String>,
+    pub cache_state: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +95,7 @@ pub struct PlaylistSummary {
     pub track_count: i64,
     pub total_duration_ms: i64,
     pub cover_hash: Option<String>,
+    pub has_custom_cover: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,7 +180,11 @@ pub fn init_schema(conn: &Connection) -> Result<(), CoreError> {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             path TEXT NOT NULL,
             path_norm TEXT NOT NULL UNIQUE,
-            last_scanned_at INTEGER
+            last_scanned_at INTEGER,
+            source_kind TEXT NOT NULL DEFAULT 'local',
+            remote_id TEXT,
+            display_name TEXT,
+            changes_page_token TEXT
         );
 
         CREATE TABLE IF NOT EXISTS artists (
@@ -220,7 +233,10 @@ pub fn init_schema(conn: &Connection) -> Result<(), CoreError> {
             replaygain_album_peak REAL,
             play_count INTEGER NOT NULL DEFAULT 0,
             is_favourite INTEGER NOT NULL DEFAULT 0,
-            added_at INTEGER NOT NULL
+            added_at INTEGER NOT NULL,
+            source_kind TEXT NOT NULL DEFAULT 'local',
+            remote_id TEXT,
+            remote_md5 TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_id);
@@ -239,6 +255,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), CoreError> {
         CREATE TABLE IF NOT EXISTS playlists (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
+            cover_hash TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
@@ -303,21 +320,85 @@ pub fn init_schema(conn: &Connection) -> Result<(), CoreError> {
             played_at INTEGER NOT NULL
         );
 
-        PRAGMA user_version = 4;
+        CREATE TABLE IF NOT EXISTS cloud_cache_entries (
+            remote_id TEXT PRIMARY KEY,
+            source_kind TEXT NOT NULL,
+            file_size INTEGER NOT NULL,
+            cached_bytes INTEGER NOT NULL DEFAULT 0,
+            is_complete INTEGER NOT NULL DEFAULT 0,
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            local_path TEXT NOT NULL,
+            last_accessed_at INTEGER NOT NULL
+        );
+
+        PRAGMA user_version = 5;
         ",
     )?;
-    ensure_artists_cover_hash_column(conn)?;
+    ensure_table_column(conn, "artists", "cover_hash", "TEXT")?;
+    ensure_table_column(
+        conn,
+        "music_folders",
+        "source_kind",
+        "TEXT NOT NULL DEFAULT 'local'",
+    )?;
+    ensure_table_column(conn, "music_folders", "remote_id", "TEXT")?;
+    ensure_table_column(conn, "music_folders", "display_name", "TEXT")?;
+    ensure_table_column(conn, "music_folders", "changes_page_token", "TEXT")?;
+    ensure_table_column(
+        conn,
+        "tracks",
+        "source_kind",
+        "TEXT NOT NULL DEFAULT 'local'",
+    )?;
+    ensure_table_column(conn, "tracks", "remote_id", "TEXT")?;
+    ensure_table_column(conn, "tracks", "remote_md5", "TEXT")?;
+    ensure_table_column(conn, "playlists", "cover_hash", "TEXT")?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tracks_remote ON tracks(source_kind, remote_id)",
+        [],
+    )?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tracks_dedup ON tracks(album_id, source_kind, is_missing, file_size)",
+        [],
+    )?;
     normalize_existing_album_artists(conn)?;
     Ok(())
 }
 
-fn ensure_artists_cover_hash_column(conn: &Connection) -> Result<(), CoreError> {
-    let mut stmt = conn.prepare("PRAGMA table_info(artists)")?;
+const NOT_SHADOWED_BY_LOCAL_SQL: &str = "NOT (
+    t.source_kind = 'gdrive'
+    AND EXISTS (
+        SELECT 1 FROM tracks loc
+        WHERE loc.source_kind = 'local'
+          AND loc.is_missing = 0
+          AND loc.album_id = t.album_id
+          AND LOWER(TRIM(loc.title)) = LOWER(TRIM(t.title))
+          AND (
+              (loc.file_size > 0 AND loc.file_size = t.file_size)
+              OR (
+                  COALESCE(loc.disc_number, 1) = COALESCE(t.disc_number, 1)
+                  AND COALESCE(loc.track_number, -1) = COALESCE(t.track_number, -1)
+                  AND loc.duration_ms > 0 AND t.duration_ms > 0
+                  AND ABS(loc.duration_ms - t.duration_ms) <= 2000
+              )
+          )
+    )
+)";
+
+fn ensure_table_column(
+    conn: &Connection,
+    table: &str,
+    col_name: &str,
+    col_def: &str,
+) -> Result<(), CoreError> {
+    let pragma = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&pragma)?;
     let cols = stmt
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<Result<Vec<_>, _>>()?;
-    if !cols.iter().any(|c| c == "cover_hash") {
-        conn.execute("ALTER TABLE artists ADD COLUMN cover_hash TEXT", [])?;
+    if !cols.iter().any(|c| c == col_name) {
+        let alter = format!("ALTER TABLE {table} ADD COLUMN {col_name} {col_def}");
+        conn.execute(&alter, [])?;
     }
     Ok(())
 }
@@ -385,13 +466,18 @@ fn normalize_existing_album_artists(conn: &Connection) -> Result<(), CoreError> 
 }
 
 pub fn list_folders(conn: &Connection) -> Result<Vec<MusicFolder>, CoreError> {
-    let mut stmt =
-        conn.prepare("SELECT id, path, last_scanned_at FROM music_folders ORDER BY id ASC")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, path, last_scanned_at, source_kind, remote_id, display_name
+         FROM music_folders ORDER BY id ASC",
+    )?;
     let rows = stmt.query_map([], |r| {
         Ok(MusicFolder {
             id: r.get(0)?,
             path: r.get(1)?,
             last_scanned_at: r.get(2)?,
+            source_kind: r.get(3)?,
+            remote_id: r.get(4)?,
+            display_name: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -400,21 +486,309 @@ pub fn list_folders(conn: &Connection) -> Result<Vec<MusicFolder>, CoreError> {
 pub fn add_folder(conn: &Connection, path: &str) -> Result<MusicFolder, CoreError> {
     let path_norm = normalize_path(path);
     conn.execute(
-        "INSERT OR IGNORE INTO music_folders (path, path_norm) VALUES (?1, ?2)",
+        "INSERT OR IGNORE INTO music_folders (path, path_norm, source_kind) VALUES (?1, ?2, 'local')",
         params![path, path_norm],
     )?;
     let row = conn.query_row(
-        "SELECT id, path, last_scanned_at FROM music_folders WHERE path_norm = ?1",
+        "SELECT id, path, last_scanned_at, source_kind, remote_id, display_name
+         FROM music_folders WHERE path_norm = ?1",
         [&path_norm],
         |r| {
             Ok(MusicFolder {
                 id: r.get(0)?,
                 path: r.get(1)?,
                 last_scanned_at: r.get(2)?,
+                source_kind: r.get(3)?,
+                remote_id: r.get(4)?,
+                display_name: r.get(5)?,
             })
         },
     )?;
     Ok(row)
+}
+
+pub fn add_gdrive_folder(
+    conn: &Connection,
+    remote_id: &str,
+    display_name: &str,
+) -> Result<MusicFolder, CoreError> {
+    let clean_id = remote_id.trim();
+    if clean_id.is_empty() {
+        return Err(CoreError::Storage("Google Drive folder id cannot be empty".into()));
+    }
+    let clean_name = display_name.trim();
+    let label = if clean_name.is_empty() {
+        "Google Drive".to_string()
+    } else {
+        clean_name.to_string()
+    };
+    let virtual_path = format!("gdrive://{clean_id}");
+    conn.execute(
+        "INSERT INTO music_folders (path, path_norm, source_kind, remote_id, display_name)
+         VALUES (?1, ?1, 'gdrive', ?2, ?3)
+         ON CONFLICT(path_norm) DO UPDATE SET display_name = excluded.display_name",
+        params![virtual_path, clean_id, label],
+    )?;
+    let row = conn.query_row(
+        "SELECT id, path, last_scanned_at, source_kind, remote_id, display_name
+         FROM music_folders WHERE path_norm = ?1",
+        [&virtual_path],
+        |r| {
+            Ok(MusicFolder {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                last_scanned_at: r.get(2)?,
+                source_kind: r.get(3)?,
+                remote_id: r.get(4)?,
+                display_name: r.get(5)?,
+            })
+        },
+    )?;
+    Ok(row)
+}
+
+pub fn remove_all_gdrive_folders(conn: &Connection) -> Result<usize, CoreError> {
+    let mut stmt = conn.prepare("SELECT id FROM music_folders WHERE source_kind = 'gdrive'")?;
+    let ids = stmt
+        .query_map([], |r| r.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    let count = ids.len();
+    for id in ids {
+        remove_folder(conn, id)?;
+    }
+    Ok(count)
+}
+
+pub fn get_cloud_cache_stats(conn: &Connection) -> Result<(u64, u64), CoreError> {
+    let row = conn.query_row(
+        "SELECT COALESCE(SUM(cached_bytes), 0),
+                COALESCE(SUM(CASE WHEN is_pinned = 1 THEN cached_bytes ELSE 0 END), 0)
+         FROM cloud_cache_entries",
+        [],
+        |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as u64)),
+    )?;
+    Ok(row)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudCacheEntry {
+    pub remote_id: String,
+    pub source_kind: String,
+    pub file_size: u64,
+    pub cached_bytes: u64,
+    pub is_complete: bool,
+    pub is_pinned: bool,
+    pub local_path: String,
+    pub last_accessed_at: i64,
+}
+
+fn codec_to_extension(codec: &str) -> String {
+    match codec.trim().to_ascii_lowercase().as_str() {
+        "alac" | "aac" | "mp4" => "m4a".to_string(),
+        "vorbis" => "ogg".to_string(),
+        "" => "flac".to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub fn get_cloud_cache_entry(
+    conn: &Connection,
+    remote_id: &str,
+) -> Result<Option<CloudCacheEntry>, CoreError> {
+    conn.query_row(
+        "SELECT remote_id, source_kind, file_size, cached_bytes, is_complete, is_pinned, local_path, last_accessed_at
+         FROM cloud_cache_entries
+         WHERE remote_id = ?1",
+        [remote_id],
+        |r| {
+            Ok(CloudCacheEntry {
+                remote_id: r.get(0)?,
+                source_kind: r.get(1)?,
+                file_size: r.get::<_, i64>(2)?.max(0) as u64,
+                cached_bytes: r.get::<_, i64>(3)?.max(0) as u64,
+                is_complete: r.get::<_, i64>(4)? != 0,
+                is_pinned: r.get::<_, i64>(5)? != 0,
+                local_path: r.get(6)?,
+                last_accessed_at: r.get(7)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+pub fn get_gdrive_track_stream_meta(
+    conn: &Connection,
+    remote_id: &str,
+) -> Result<Option<(u64, String)>, CoreError> {
+    conn.query_row(
+        "SELECT file_size, codec
+         FROM tracks
+         WHERE remote_id = ?1 AND source_kind = 'gdrive'
+         LIMIT 1",
+        [remote_id],
+        |r| {
+            let size = r.get::<_, i64>(0)?.max(0) as u64;
+            let codec: String = r.get(1)?;
+            Ok((size, codec_to_extension(&codec)))
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_cloud_cache_entry(
+    conn: &Connection,
+    remote_id: &str,
+    source_kind: &str,
+    file_size: u64,
+    cached_bytes: u64,
+    is_complete: bool,
+    local_path: &str,
+    accessed_at: i64,
+) -> Result<(), CoreError> {
+    conn.execute(
+        "INSERT INTO cloud_cache_entries (
+            remote_id, source_kind, file_size, cached_bytes, is_complete, is_pinned, local_path, last_accessed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)
+         ON CONFLICT(remote_id) DO UPDATE SET
+            source_kind = excluded.source_kind,
+            file_size = excluded.file_size,
+            cached_bytes = excluded.cached_bytes,
+            is_complete = MAX(cloud_cache_entries.is_complete, excluded.is_complete),
+            local_path = excluded.local_path,
+            last_accessed_at = excluded.last_accessed_at",
+        params![
+            remote_id,
+            source_kind,
+            file_size as i64,
+            cached_bytes as i64,
+            i32::from(is_complete),
+            local_path,
+            accessed_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn touch_cloud_cache_entry(
+    conn: &Connection,
+    remote_id: &str,
+    accessed_at: i64,
+) -> Result<(), CoreError> {
+    conn.execute(
+        "UPDATE cloud_cache_entries SET last_accessed_at = ?2 WHERE remote_id = ?1",
+        params![remote_id, accessed_at],
+    )?;
+    Ok(())
+}
+
+pub fn evict_cloud_cache_lru(
+    conn: &Connection,
+    limit_bytes: u64,
+    keep_remote_ids: &[&str],
+) -> Result<Vec<String>, CoreError> {
+    if limit_bytes == 0 {
+        return Ok(Vec::new());
+    }
+    let (mut total_bytes, _) = get_cloud_cache_stats(conn)?;
+    if total_bytes <= limit_bytes {
+        return Ok(Vec::new());
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT remote_id, cached_bytes, local_path
+         FROM cloud_cache_entries
+         WHERE is_pinned = 0
+         ORDER BY last_accessed_at ASC, remote_id ASC",
+    )?;
+    let candidates: Vec<(String, u64, String)> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?.max(0) as u64,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let mut evicted_paths = Vec::new();
+    for (remote_id, cached_bytes, local_path) in candidates {
+        if total_bytes <= limit_bytes {
+            break;
+        }
+        if keep_remote_ids.iter().any(|id| *id == remote_id) {
+            continue;
+        }
+        conn.execute("DELETE FROM cloud_cache_entries WHERE remote_id = ?1", [&remote_id])?;
+        total_bytes = total_bytes.saturating_sub(cached_bytes);
+        evicted_paths.push(local_path);
+    }
+
+    Ok(evicted_paths)
+}
+
+pub fn set_cloud_cache_pinned(
+    conn: &Connection,
+    remote_id: &str,
+    pinned: bool,
+) -> Result<(), CoreError> {
+    conn.execute(
+        "UPDATE cloud_cache_entries SET is_pinned = ?2 WHERE remote_id = ?1",
+        params![remote_id, i32::from(pinned)],
+    )?;
+    Ok(())
+}
+
+pub fn clear_cloud_cache_entries(
+    conn: &Connection,
+    include_pinned: bool,
+    keep_remote_ids: &[&str],
+) -> Result<Vec<String>, CoreError> {
+    let sql = if include_pinned {
+        "SELECT remote_id, local_path FROM cloud_cache_entries"
+    } else {
+        "SELECT remote_id, local_path FROM cloud_cache_entries WHERE is_pinned = 0"
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let candidates: Vec<(String, String)> = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let mut deleted_paths = Vec::new();
+    for (remote_id, local_path) in candidates {
+        if keep_remote_ids.iter().any(|id| *id == remote_id) {
+            continue;
+        }
+        conn.execute("DELETE FROM cloud_cache_entries WHERE remote_id = ?1", [&remote_id])?;
+        deleted_paths.push(local_path);
+    }
+    Ok(deleted_paths)
+}
+
+pub fn list_album_gdrive_remote_ids(
+    conn: &Connection,
+    album_id: i64,
+) -> Result<Vec<(String, String)>, CoreError> {
+    let sql = format!(
+        "SELECT t.remote_id, t.title
+         FROM tracks t
+         WHERE t.album_id = ?1
+           AND t.source_kind = 'gdrive'
+           AND t.is_missing = 0
+           AND t.remote_id IS NOT NULL
+           AND {NOT_SHADOWED_BY_LOCAL_SQL}
+         ORDER BY COALESCE(t.disc_number, 1), COALESCE(t.track_number, 9999), t.title"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map([album_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 pub fn remove_folder(conn: &Connection, folder_id: i64) -> Result<(), CoreError> {
@@ -452,6 +826,21 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), Core
     Ok(())
 }
 
+fn map_album_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AlbumSummary> {
+    Ok(AlbumSummary {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        artist_id: r.get(2)?,
+        artist: r.get(3)?,
+        year: r.get(4)?,
+        cover_hash: r.get(5)?,
+        track_count: r.get(6)?,
+        total_duration_ms: r.get(7)?,
+        source_kind: r.get(8)?,
+        is_pinned_offline: r.get::<_, i64>(9)? != 0,
+    })
+}
+
 pub fn get_albums(
     conn: &Connection,
     offset: i64,
@@ -467,28 +856,28 @@ pub fn get_albums(
 
     let sql = format!(
         "SELECT al.id, al.title, al.artist_id, ar.name, al.year, al.cover_hash,
-                COUNT(t.id) AS track_count, COALESCE(SUM(t.duration_ms), 0) AS total_duration_ms
+                COUNT(t.id) AS track_count, COALESCE(SUM(t.duration_ms), 0) AS total_duration_ms,
+                CASE
+                    WHEN COUNT(DISTINCT t.source_kind) > 1 THEN 'mixed'
+                    ELSE COALESCE(MAX(t.source_kind), 'local')
+                END AS source_kind,
+                CASE
+                    WHEN SUM(CASE WHEN t.source_kind != 'local' THEN 1 ELSE 0 END) > 0
+                     AND SUM(CASE WHEN t.source_kind != 'local' AND NOT (COALESCE(cce.is_pinned, 0) = 1 AND COALESCE(cce.is_complete, 0) = 1) THEN 1 ELSE 0 END) = 0
+                    THEN 1
+                    ELSE 0
+                END AS is_pinned_offline
          FROM albums al
          JOIN artists ar ON ar.id = al.artist_id
-         JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0
+         JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
          GROUP BY al.id
          ORDER BY {order_clause}
          LIMIT ?1 OFFSET ?2"
     );
 
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![limit, offset], |r| {
-        Ok(AlbumSummary {
-            id: r.get(0)?,
-            title: r.get(1)?,
-            artist_id: r.get(2)?,
-            artist: r.get(3)?,
-            year: r.get(4)?,
-            cover_hash: r.get(5)?,
-            track_count: r.get(6)?,
-            total_duration_ms: r.get(7)?,
-        })
-    })?;
+    let rows = stmt.query_map(params![limit, offset], map_album_row)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
@@ -516,52 +905,63 @@ fn map_track_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryTrack> {
         replaygain_track_peak: r.get(19)?,
         replaygain_album_db: r.get(20)?,
         replaygain_album_peak: r.get(21)?,
+        source_kind: r.get(22)?,
+        remote_id: r.get(23)?,
+        cache_state: r.get(24)?,
     })
 }
 
 pub fn get_album_detail(conn: &Connection, album_id: i64) -> Result<Option<AlbumDetail>, CoreError> {
+    let album_sql = format!(
+        "SELECT al.id, al.title, al.artist_id, ar.name, al.year, al.cover_hash,
+                COUNT(t.id) AS track_count, COALESCE(SUM(t.duration_ms), 0),
+                CASE
+                    WHEN COUNT(DISTINCT t.source_kind) > 1 THEN 'mixed'
+                    ELSE COALESCE(MAX(t.source_kind), 'local')
+                END AS source_kind,
+                CASE
+                    WHEN SUM(CASE WHEN t.source_kind != 'local' THEN 1 ELSE 0 END) > 0
+                     AND SUM(CASE WHEN t.source_kind != 'local' AND NOT (COALESCE(cce.is_pinned, 0) = 1 AND COALESCE(cce.is_complete, 0) = 1) THEN 1 ELSE 0 END) = 0
+                    THEN 1
+                    ELSE 0
+                END AS is_pinned_offline
+         FROM albums al
+         JOIN artists ar ON ar.id = al.artist_id
+         LEFT JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
+         WHERE al.id = ?1
+         GROUP BY al.id"
+    );
     let album = conn
-        .query_row(
-            "SELECT al.id, al.title, al.artist_id, ar.name, al.year, al.cover_hash,
-                    COUNT(t.id) AS track_count, COALESCE(SUM(t.duration_ms), 0)
-             FROM albums al
-             JOIN artists ar ON ar.id = al.artist_id
-             LEFT JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0
-             WHERE al.id = ?1
-             GROUP BY al.id",
-            [album_id],
-            |r| {
-                Ok(AlbumSummary {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    artist_id: r.get(2)?,
-                    artist: r.get(3)?,
-                    year: r.get(4)?,
-                    cover_hash: r.get(5)?,
-                    track_count: r.get(6)?,
-                    total_duration_ms: r.get(7)?,
-                })
-            },
-        )
+        .query_row(&album_sql, [album_id], map_album_row)
         .optional()?;
 
     let Some(album) = album else {
         return Ok(None);
     };
 
-    let mut stmt = conn.prepare(
+    let tracks_sql = format!(
         "SELECT t.id, t.album_id, t.artist_id, t.path, t.title, ar.name, al.title,
                 t.genre, t.codec, t.bitrate_kbps, t.sample_rate, t.channels,
                 t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
                 t.play_count, t.is_favourite,
                 t.replaygain_track_db, t.replaygain_track_peak,
-                t.replaygain_album_db, t.replaygain_album_peak
+                t.replaygain_album_db, t.replaygain_album_peak,
+                t.source_kind, t.remote_id,
+                CASE
+                    WHEN t.source_kind = 'local' THEN 'local'
+                    WHEN cce.is_pinned = 1 AND cce.is_complete = 1 THEN 'pinned'
+                    WHEN cce.is_complete = 1 THEN 'cached'
+                    ELSE 'remote'
+                END AS cache_state
          FROM tracks t
          JOIN artists ar ON ar.id = t.artist_id
          JOIN albums al ON al.id = t.album_id
-         WHERE t.album_id = ?1 AND t.is_missing = 0
-         ORDER BY COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 9999) ASC, t.title ASC",
-    )?;
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
+         WHERE t.album_id = ?1 AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
+         ORDER BY COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 9999) ASC, t.title ASC"
+    );
+    let mut stmt = conn.prepare(&tracks_sql)?;
     let tracks = stmt
         .query_map([album_id], map_track_row)?
         .collect::<Result<Vec<_>, _>>()?;
@@ -574,18 +974,19 @@ pub fn get_artists(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<ArtistSummary>, CoreError> {
-    let mut stmt = conn.prepare(
+    let sql = format!(
         "SELECT ar.id, ar.name,
                 COUNT(DISTINCT al.id) AS album_count,
                 COUNT(t.id) AS track_count,
                 COALESCE(ar.cover_hash, MAX(al.cover_hash)) AS cover_hash
          FROM artists ar
          JOIN albums al ON al.artist_id = ar.id
-         JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0
+         JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
          GROUP BY ar.id
          ORDER BY ar.name_norm ASC
-         LIMIT ?1 OFFSET ?2",
-    )?;
+         LIMIT ?1 OFFSET ?2"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![limit, offset], |r| {
         Ok(ArtistSummary {
             id: r.get(0)?,
@@ -602,72 +1003,81 @@ pub fn get_artist_detail(
     conn: &Connection,
     artist_id: i64,
 ) -> Result<Option<ArtistDetail>, CoreError> {
+    let artist_sql = format!(
+        "SELECT ar.id, ar.name,
+                COUNT(DISTINCT al.id) AS album_count,
+                COUNT(t.id) AS track_count,
+                COALESCE(ar.cover_hash, MAX(al.cover_hash)) AS cover_hash
+         FROM artists ar
+         LEFT JOIN albums al ON al.artist_id = ar.id
+         LEFT JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
+         WHERE ar.id = ?1
+         GROUP BY ar.id"
+    );
     let artist = conn
-        .query_row(
-            "SELECT ar.id, ar.name,
-                    COUNT(DISTINCT al.id) AS album_count,
-                    COUNT(t.id) AS track_count,
-                    COALESCE(ar.cover_hash, MAX(al.cover_hash)) AS cover_hash
-             FROM artists ar
-             LEFT JOIN albums al ON al.artist_id = ar.id
-             LEFT JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0
-             WHERE ar.id = ?1
-             GROUP BY ar.id",
-            [artist_id],
-            |r| {
-                Ok(ArtistSummary {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    album_count: r.get(2)?,
-                    track_count: r.get(3)?,
-                    cover_hash: r.get(4)?,
-                })
-            },
-        )
+        .query_row(&artist_sql, [artist_id], |r| {
+            Ok(ArtistSummary {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                album_count: r.get(2)?,
+                track_count: r.get(3)?,
+                cover_hash: r.get(4)?,
+            })
+        })
         .optional()?;
 
     let Some(artist) = artist else {
         return Ok(None);
     };
 
-    let mut album_stmt = conn.prepare(
+    let album_sql = format!(
         "SELECT al.id, al.title, al.artist_id, ar.name, al.year, al.cover_hash,
-                COUNT(t.id) AS track_count, COALESCE(SUM(t.duration_ms), 0)
+                COUNT(t.id) AS track_count, COALESCE(SUM(t.duration_ms), 0),
+                CASE
+                    WHEN COUNT(DISTINCT t.source_kind) > 1 THEN 'mixed'
+                    ELSE COALESCE(MAX(t.source_kind), 'local')
+                END AS source_kind,
+                CASE
+                    WHEN SUM(CASE WHEN t.source_kind != 'local' THEN 1 ELSE 0 END) > 0
+                     AND SUM(CASE WHEN t.source_kind != 'local' AND NOT (COALESCE(cce.is_pinned, 0) = 1 AND COALESCE(cce.is_complete, 0) = 1) THEN 1 ELSE 0 END) = 0
+                    THEN 1
+                    ELSE 0
+                END AS is_pinned_offline
          FROM albums al
          JOIN artists ar ON ar.id = al.artist_id
-         JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0
+         JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
          WHERE al.artist_id = ?1
          GROUP BY al.id
-         ORDER BY COALESCE(al.year, 0) DESC, al.title_norm ASC",
-    )?;
+         ORDER BY COALESCE(al.year, 0) DESC, al.title_norm ASC"
+    );
+    let mut album_stmt = conn.prepare(&album_sql)?;
     let albums = album_stmt
-        .query_map([artist_id], |r| {
-            Ok(AlbumSummary {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                artist_id: r.get(2)?,
-                artist: r.get(3)?,
-                year: r.get(4)?,
-                cover_hash: r.get(5)?,
-                track_count: r.get(6)?,
-                total_duration_ms: r.get(7)?,
-            })
-        })?
+        .query_map([artist_id], map_album_row)?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut track_stmt = conn.prepare(
+    let track_sql = format!(
         "SELECT t.id, t.album_id, t.artist_id, t.path, t.title, ar.name, al.title,
                 t.genre, t.codec, t.bitrate_kbps, t.sample_rate, t.channels,
                 t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
                 t.play_count, t.is_favourite,
                 t.replaygain_track_db, t.replaygain_track_peak,
-                t.replaygain_album_db, t.replaygain_album_peak
+                t.replaygain_album_db, t.replaygain_album_peak,
+                t.source_kind, t.remote_id,
+                CASE
+                    WHEN t.source_kind = 'local' THEN 'local'
+                    WHEN cce.is_pinned = 1 AND cce.is_complete = 1 THEN 'pinned'
+                    WHEN cce.is_complete = 1 THEN 'cached'
+                    ELSE 'remote'
+                END AS cache_state
          FROM tracks t
          JOIN artists ar ON ar.id = t.artist_id
          JOIN albums al ON al.id = t.album_id
-         WHERE (al.artist_id = ?1 OR t.artist_id = ?1) AND t.is_missing = 0
-         ORDER BY al.title_norm ASC, COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 9999) ASC, t.title ASC",
-    )?;
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
+         WHERE (al.artist_id = ?1 OR t.artist_id = ?1) AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
+         ORDER BY al.title_norm ASC, COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 9999) ASC, t.title ASC"
+    );
+    let mut track_stmt = conn.prepare(&track_sql)?;
     let tracks = track_stmt
         .query_map([artist_id], map_track_row)?
         .collect::<Result<Vec<_>, _>>()?;
@@ -688,9 +1098,9 @@ pub fn get_tracks(
     sort_dir: &str,
 ) -> Result<Vec<LibraryTrack>, CoreError> {
     let where_clause = if only_favourites {
-        "WHERE t.is_missing = 0 AND t.is_favourite = 1"
+        format!("WHERE t.is_missing = 0 AND t.is_favourite = 1 AND {NOT_SHADOWED_BY_LOCAL_SQL}")
     } else {
-        "WHERE t.is_missing = 0"
+        format!("WHERE t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}")
     };
     let dir = if sort_dir.eq_ignore_ascii_case("desc") {
         "DESC"
@@ -711,10 +1121,18 @@ pub fn get_tracks(
                 t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
                 t.play_count, t.is_favourite,
                 t.replaygain_track_db, t.replaygain_track_peak,
-                t.replaygain_album_db, t.replaygain_album_peak
+                t.replaygain_album_db, t.replaygain_album_peak,
+                t.source_kind, t.remote_id,
+                CASE
+                    WHEN t.source_kind = 'local' THEN 'local'
+                    WHEN cce.is_pinned = 1 AND cce.is_complete = 1 THEN 'pinned'
+                    WHEN cce.is_complete = 1 THEN 'cached'
+                    ELSE 'remote'
+                END AS cache_state
          FROM tracks t
          JOIN artists ar ON ar.id = t.artist_id
          JOIN albums al ON al.id = t.album_id
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
          {where_clause}
          ORDER BY {order_expr}
          LIMIT ?1 OFFSET ?2"
@@ -727,48 +1145,48 @@ pub fn get_tracks(
 }
 
 pub fn get_home_feed(conn: &Connection) -> Result<HomeFeed, CoreError> {
-    let stats = conn.query_row(
+    let stats_sql = format!(
         "SELECT COUNT(t.id), COUNT(DISTINCT t.album_id), COUNT(DISTINCT al.artist_id), COALESCE(SUM(t.duration_ms), 0)
          FROM tracks t
          JOIN albums al ON al.id = t.album_id
-         WHERE t.is_missing = 0",
-        [],
-        |r| {
-            Ok(LibraryStats {
-                total_tracks: r.get(0)?,
-                total_albums: r.get(1)?,
-                total_artists: r.get(2)?,
-                total_duration_ms: r.get(3)?,
-            })
-        },
-    )?;
+         WHERE t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}"
+    );
+    let stats = conn.query_row(&stats_sql, [], |r| {
+        Ok(LibraryStats {
+            total_tracks: r.get(0)?,
+            total_albums: r.get(1)?,
+            total_artists: r.get(2)?,
+            total_duration_ms: r.get(3)?,
+        })
+    })?;
 
     let recently_added_albums = get_albums(conn, 0, 12, "recent")?;
 
-    let mut heavy_stmt = conn.prepare(
+    let heavy_sql = format!(
         "SELECT al.id, al.title, al.artist_id, ar.name, al.year, al.cover_hash,
-                COUNT(t.id) AS track_count, COALESCE(SUM(t.duration_ms), 0) AS total_duration_ms
+                COUNT(t.id) AS track_count, COALESCE(SUM(t.duration_ms), 0) AS total_duration_ms,
+                CASE
+                    WHEN COUNT(DISTINCT t.source_kind) > 1 THEN 'mixed'
+                    ELSE COALESCE(MAX(t.source_kind), 'local')
+                END AS source_kind,
+                CASE
+                    WHEN SUM(CASE WHEN t.source_kind != 'local' THEN 1 ELSE 0 END) > 0
+                     AND SUM(CASE WHEN t.source_kind != 'local' AND NOT (COALESCE(cce.is_pinned, 0) = 1 AND COALESCE(cce.is_complete, 0) = 1) THEN 1 ELSE 0 END) = 0
+                    THEN 1
+                    ELSE 0
+                END AS is_pinned_offline
          FROM albums al
          JOIN artists ar ON ar.id = al.artist_id
-         JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0
+         JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
          GROUP BY al.id
          HAVING SUM(t.play_count) > 0
          ORDER BY SUM(t.play_count) DESC, al.title_norm ASC
-         LIMIT 12",
-    )?;
+         LIMIT 12"
+    );
+    let mut heavy_stmt = conn.prepare(&heavy_sql)?;
     let heavy_rotation_albums = heavy_stmt
-        .query_map([], |r| {
-            Ok(AlbumSummary {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                artist_id: r.get(2)?,
-                artist: r.get(3)?,
-                year: r.get(4)?,
-                cover_hash: r.get(5)?,
-                track_count: r.get(6)?,
-                total_duration_ms: r.get(7)?,
-            })
-        })?
+        .query_map([], map_album_row)?
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut recent_tracks_stmt = conn.prepare(
@@ -777,11 +1195,19 @@ pub fn get_home_feed(conn: &Connection) -> Result<HomeFeed, CoreError> {
                 t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
                 t.play_count, t.is_favourite,
                 t.replaygain_track_db, t.replaygain_track_peak,
-                t.replaygain_album_db, t.replaygain_album_peak
+                t.replaygain_album_db, t.replaygain_album_peak,
+                t.source_kind, t.remote_id,
+                CASE
+                    WHEN t.source_kind = 'local' THEN 'local'
+                    WHEN cce.is_pinned = 1 AND cce.is_complete = 1 THEN 'pinned'
+                    WHEN cce.is_complete = 1 THEN 'cached'
+                    ELSE 'remote'
+                END AS cache_state
          FROM play_history h
          JOIN tracks t ON t.id = h.track_id AND t.is_missing = 0
          JOIN artists ar ON ar.id = t.artist_id
          JOIN albums al ON al.id = t.album_id
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
          GROUP BY t.id
          ORDER BY MAX(h.played_at) DESC, MAX(h.id) DESC
          LIMIT 10",
@@ -790,20 +1216,29 @@ pub fn get_home_feed(conn: &Connection) -> Result<HomeFeed, CoreError> {
         .query_map([], map_track_row)?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut most_stmt = conn.prepare(
+    let most_sql = format!(
         "SELECT t.id, t.album_id, t.artist_id, t.path, t.title, ar.name, al.title,
                 t.genre, t.codec, t.bitrate_kbps, t.sample_rate, t.channels,
                 t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
                 t.play_count, t.is_favourite,
                 t.replaygain_track_db, t.replaygain_track_peak,
-                t.replaygain_album_db, t.replaygain_album_peak
+                t.replaygain_album_db, t.replaygain_album_peak,
+                t.source_kind, t.remote_id,
+                CASE
+                    WHEN t.source_kind = 'local' THEN 'local'
+                    WHEN cce.is_pinned = 1 AND cce.is_complete = 1 THEN 'pinned'
+                    WHEN cce.is_complete = 1 THEN 'cached'
+                    ELSE 'remote'
+                END AS cache_state
          FROM tracks t
          JOIN artists ar ON ar.id = t.artist_id
          JOIN albums al ON al.id = t.album_id
-         WHERE t.is_missing = 0 AND t.play_count > 0
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
+         WHERE t.is_missing = 0 AND t.play_count > 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
          ORDER BY t.play_count DESC, t.title COLLATE NOCASE ASC
-         LIMIT 10",
-    )?;
+         LIMIT 10"
+    );
+    let mut most_stmt = conn.prepare(&most_sql)?;
     let most_played_tracks = most_stmt
         .query_map([], map_track_row)?
         .collect::<Result<Vec<_>, _>>()?;
@@ -824,10 +1259,18 @@ pub fn get_track_by_id(conn: &Connection, track_id: i64) -> Result<Option<Librar
                 t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
                 t.play_count, t.is_favourite,
                 t.replaygain_track_db, t.replaygain_track_peak,
-                t.replaygain_album_db, t.replaygain_album_peak
+                t.replaygain_album_db, t.replaygain_album_peak,
+                t.source_kind, t.remote_id,
+                CASE
+                    WHEN t.source_kind = 'local' THEN 'local'
+                    WHEN cce.is_pinned = 1 AND cce.is_complete = 1 THEN 'pinned'
+                    WHEN cce.is_complete = 1 THEN 'cached'
+                    ELSE 'remote'
+                END AS cache_state
          FROM tracks t
          JOIN artists ar ON ar.id = t.artist_id
          JOIN albums al ON al.id = t.album_id
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
          WHERE t.id = ?1",
         [track_id],
         map_track_row,
@@ -846,10 +1289,18 @@ pub fn get_track_by_path_norm(
                 t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
                 t.play_count, t.is_favourite,
                 t.replaygain_track_db, t.replaygain_track_peak,
-                t.replaygain_album_db, t.replaygain_album_peak
+                t.replaygain_album_db, t.replaygain_album_peak,
+                t.source_kind, t.remote_id,
+                CASE
+                    WHEN t.source_kind = 'local' THEN 'local'
+                    WHEN cce.is_pinned = 1 AND cce.is_complete = 1 THEN 'pinned'
+                    WHEN cce.is_complete = 1 THEN 'cached'
+                    ELSE 'remote'
+                END AS cache_state
          FROM tracks t
          JOIN artists ar ON ar.id = t.artist_id
          JOIN albums al ON al.id = t.album_id
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
          WHERE t.path_norm = ?1",
         [path_norm],
         map_track_row,
@@ -899,7 +1350,7 @@ pub fn search_library(
         });
     };
 
-    let mut track_stmt = conn.prepare(
+    let track_sql = format!(
         "WITH matched AS (
              SELECT rowid, rank AS score
              FROM tracks_fts
@@ -910,51 +1361,61 @@ pub fn search_library(
                 t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
                 t.play_count, t.is_favourite,
                 t.replaygain_track_db, t.replaygain_track_peak,
-                t.replaygain_album_db, t.replaygain_album_peak
+                t.replaygain_album_db, t.replaygain_album_peak,
+                t.source_kind, t.remote_id,
+                CASE
+                    WHEN t.source_kind = 'local' THEN 'local'
+                    WHEN cce.is_pinned = 1 AND cce.is_complete = 1 THEN 'pinned'
+                    WHEN cce.is_complete = 1 THEN 'cached'
+                    ELSE 'remote'
+                END AS cache_state
          FROM matched f
          JOIN tracks t ON t.id = f.rowid
          JOIN artists ar ON ar.id = t.artist_id
          JOIN albums al ON al.id = t.album_id
-         WHERE t.is_missing = 0
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
+         WHERE t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
          ORDER BY f.score
-         LIMIT ?2",
-    )?;
+         LIMIT ?2"
+    );
+    let mut track_stmt = conn.prepare(&track_sql)?;
     let tracks = track_stmt
         .query_map(params![fts_query, limit], map_track_row)?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut album_stmt = conn.prepare(
+    let album_sql = format!(
         "WITH matched AS (
              SELECT rowid, rank AS score
              FROM tracks_fts
              WHERE tracks_fts MATCH ?1
          )
          SELECT al.id, al.title, al.artist_id, ar.name, al.year, al.cover_hash,
-                COUNT(DISTINCT t.id) AS track_count, COALESCE(SUM(t.duration_ms), 0)
+                COUNT(DISTINCT t.id) AS track_count, COALESCE(SUM(t.duration_ms), 0),
+                CASE
+                    WHEN COUNT(DISTINCT t.source_kind) > 1 THEN 'mixed'
+                    ELSE COALESCE(MAX(t.source_kind), 'local')
+                END AS source_kind,
+                CASE
+                    WHEN SUM(CASE WHEN t.source_kind != 'local' THEN 1 ELSE 0 END) > 0
+                     AND SUM(CASE WHEN t.source_kind != 'local' AND NOT (COALESCE(cce.is_pinned, 0) = 1 AND COALESCE(cce.is_complete, 0) = 1) THEN 1 ELSE 0 END) = 0
+                    THEN 1
+                    ELSE 0
+                END AS is_pinned_offline
          FROM matched f
-         JOIN tracks t ON t.id = f.rowid AND t.is_missing = 0
+         JOIN tracks t ON t.id = f.rowid AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
          JOIN albums al ON al.id = t.album_id
          JOIN artists ar ON ar.id = al.artist_id
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
          GROUP BY al.id
          ORDER BY MIN(f.score)
-         LIMIT ?2",
-    )?;
+         LIMIT ?2"
+    );
+    let mut album_stmt = conn.prepare(&album_sql)?;
     let albums = album_stmt
-        .query_map(params![fts_query, limit], |r| {
-            Ok(AlbumSummary {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                artist_id: r.get(2)?,
-                artist: r.get(3)?,
-                year: r.get(4)?,
-                cover_hash: r.get(5)?,
-                track_count: r.get(6)?,
-                total_duration_ms: r.get(7)?,
-            })
-        })?
+        .query_map(params![fts_query, limit], map_album_row)?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut artist_stmt = conn.prepare(
+    let artist_sql = format!(
         "WITH matched AS (
              SELECT rowid, rank AS score
              FROM tracks_fts
@@ -965,13 +1426,14 @@ pub fn search_library(
                 COUNT(DISTINCT t.id) AS track_count,
                 COALESCE(ar.cover_hash, MAX(al.cover_hash)) AS cover_hash
          FROM matched f
-         JOIN tracks t ON t.id = f.rowid AND t.is_missing = 0
+         JOIN tracks t ON t.id = f.rowid AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
          JOIN albums al ON al.id = t.album_id
          JOIN artists ar ON ar.id = al.artist_id
          GROUP BY ar.id
          ORDER BY MIN(f.score)
-         LIMIT ?2",
-    )?;
+         LIMIT ?2"
+    );
+    let mut artist_stmt = conn.prepare(&artist_sql)?;
     let artists = artist_stmt
         .query_map(params![fts_query, limit], |r| {
             Ok(ArtistSummary {
@@ -1200,11 +1662,19 @@ pub fn get_history(conn: &Connection, limit: i64) -> Result<Vec<HistoryEntry>, C
                 t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
                 t.play_count, t.is_favourite,
                 t.replaygain_track_db, t.replaygain_track_peak,
-                t.replaygain_album_db, t.replaygain_album_peak
+                t.replaygain_album_db, t.replaygain_album_peak,
+                t.source_kind, t.remote_id,
+                CASE
+                    WHEN t.source_kind = 'local' THEN 'local'
+                    WHEN cce.is_pinned = 1 AND cce.is_complete = 1 THEN 'pinned'
+                    WHEN cce.is_complete = 1 THEN 'cached'
+                    ELSE 'remote'
+                END AS cache_state
          FROM play_history h
          JOIN tracks t ON t.id = h.track_id AND t.is_missing = 0
          JOIN artists ar ON ar.id = t.artist_id
          JOIN albums al ON al.id = t.album_id
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
          ORDER BY h.played_at DESC, h.id DESC
          LIMIT ?1",
     )?;
@@ -1235,6 +1705,9 @@ pub fn get_history(conn: &Connection, limit: i64) -> Result<Vec<HistoryEntry>, C
                 replaygain_track_peak: r.get(21)?,
                 replaygain_album_db: r.get(22)?,
                 replaygain_album_peak: r.get(23)?,
+                source_kind: r.get(24)?,
+                remote_id: r.get(25)?,
+                cache_state: r.get(26)?,
             },
         })
     })?;
@@ -1246,13 +1719,17 @@ pub fn list_playlists(conn: &Connection) -> Result<Vec<PlaylistSummary>, CoreErr
         "SELECT p.id, p.name,
                 COUNT(t.id) AS track_count,
                 COALESCE(SUM(t.duration_ms), 0) AS total_duration_ms,
-                (SELECT al.cover_hash
-                 FROM playlist_tracks pt2
-                 JOIN tracks t2 ON t2.id = pt2.track_id AND t2.is_missing = 0
-                 JOIN albums al ON al.id = t2.album_id
-                 WHERE pt2.playlist_id = p.id
-                 ORDER BY pt2.position ASC
-                 LIMIT 1) AS cover_hash
+                COALESCE(
+                    p.cover_hash,
+                    (SELECT al.cover_hash
+                     FROM playlist_tracks pt2
+                     JOIN tracks t2 ON t2.id = pt2.track_id AND t2.is_missing = 0
+                     JOIN albums al ON al.id = t2.album_id
+                     WHERE pt2.playlist_id = p.id
+                     ORDER BY pt2.position ASC
+                     LIMIT 1)
+                ) AS cover_hash,
+                CASE WHEN p.cover_hash IS NOT NULL THEN 1 ELSE 0 END AS has_custom_cover
          FROM playlists p
          LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
          LEFT JOIN tracks t ON t.id = pt.track_id AND t.is_missing = 0
@@ -1266,6 +1743,7 @@ pub fn list_playlists(conn: &Connection) -> Result<Vec<PlaylistSummary>, CoreErr
             track_count: r.get(2)?,
             total_duration_ms: r.get(3)?,
             cover_hash: r.get(4)?,
+            has_custom_cover: r.get::<_, i64>(5)? != 0,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1290,6 +1768,7 @@ pub fn create_playlist(conn: &Connection, name: &str) -> Result<PlaylistSummary,
         track_count: 0,
         total_duration_ms: 0,
         cover_hash: None,
+        has_custom_cover: false,
     })
 }
 
@@ -1302,6 +1781,19 @@ pub fn rename_playlist(conn: &Connection, playlist_id: i64, name: &str) -> Resul
     conn.execute(
         "UPDATE playlists SET name = ?1, updated_at = ?2 WHERE id = ?3",
         params![trimmed, now, playlist_id],
+    )?;
+    Ok(())
+}
+
+pub fn set_playlist_cover(
+    conn: &Connection,
+    playlist_id: i64,
+    cover_hash: Option<&str>,
+) -> Result<(), CoreError> {
+    let now = now_unix_secs();
+    conn.execute(
+        "UPDATE playlists SET cover_hash = ?1, updated_at = ?2 WHERE id = ?3",
+        params![cover_hash, now, playlist_id],
     )?;
     Ok(())
 }
@@ -1320,13 +1812,17 @@ pub fn get_playlist_detail(
             "SELECT p.id, p.name,
                     COUNT(t.id) AS track_count,
                     COALESCE(SUM(t.duration_ms), 0) AS total_duration_ms,
-                    (SELECT al.cover_hash
-                     FROM playlist_tracks pt2
-                     JOIN tracks t2 ON t2.id = pt2.track_id AND t2.is_missing = 0
-                     JOIN albums al ON al.id = t2.album_id
-                     WHERE pt2.playlist_id = p.id
-                     ORDER BY pt2.position ASC
-                     LIMIT 1) AS cover_hash
+                    COALESCE(
+                        p.cover_hash,
+                        (SELECT al.cover_hash
+                         FROM playlist_tracks pt2
+                         JOIN tracks t2 ON t2.id = pt2.track_id AND t2.is_missing = 0
+                         JOIN albums al ON al.id = t2.album_id
+                         WHERE pt2.playlist_id = p.id
+                         ORDER BY pt2.position ASC
+                         LIMIT 1)
+                    ) AS cover_hash,
+                    CASE WHEN p.cover_hash IS NOT NULL THEN 1 ELSE 0 END AS has_custom_cover
              FROM playlists p
              LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
              LEFT JOIN tracks t ON t.id = pt.track_id AND t.is_missing = 0
@@ -1340,6 +1836,7 @@ pub fn get_playlist_detail(
                     track_count: r.get(2)?,
                     total_duration_ms: r.get(3)?,
                     cover_hash: r.get(4)?,
+                    has_custom_cover: r.get::<_, i64>(5)? != 0,
                 })
             },
         )
@@ -1355,11 +1852,19 @@ pub fn get_playlist_detail(
                 t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
                 t.play_count, t.is_favourite,
                 t.replaygain_track_db, t.replaygain_track_peak,
-                t.replaygain_album_db, t.replaygain_album_peak
+                t.replaygain_album_db, t.replaygain_album_peak,
+                t.source_kind, t.remote_id,
+                CASE
+                    WHEN t.source_kind = 'local' THEN 'local'
+                    WHEN cce.is_pinned = 1 AND cce.is_complete = 1 THEN 'pinned'
+                    WHEN cce.is_complete = 1 THEN 'cached'
+                    ELSE 'remote'
+                END AS cache_state
          FROM playlist_tracks pt
          JOIN tracks t ON t.id = pt.track_id AND t.is_missing = 0
          JOIN artists ar ON ar.id = t.artist_id
          JOIN albums al ON al.id = t.album_id
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
          WHERE pt.playlist_id = ?1
          ORDER BY pt.position ASC",
     )?;
@@ -1540,7 +2045,7 @@ pub fn set_lyrics_offset_ms(
 
 pub fn list_tracks_missing_replaygain(conn: &Connection) -> Result<Vec<(i64, String)>, CoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, path FROM tracks WHERE is_missing = 0 AND replaygain_track_db IS NULL ORDER BY id ASC",
+        "SELECT id, path FROM tracks WHERE is_missing = 0 AND source_kind = 'local' AND replaygain_track_db IS NULL ORDER BY id ASC",
     )?;
     let rows = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -1567,20 +2072,29 @@ pub fn get_random_tracks_excluding(
     limit: usize,
 ) -> Result<Vec<LibraryTrack>, CoreError> {
     let fetch_cap = (limit + exclude_ids.len()).max(limit * 2) as i64;
-    let mut stmt = conn.prepare(
+    let sql = format!(
         "SELECT t.id, t.album_id, t.artist_id, t.path, t.title, ar.name, al.title,
                 t.genre, t.codec, t.bitrate_kbps, t.sample_rate, t.channels,
                 t.track_number, t.disc_number, t.duration_ms, al.cover_hash,
                 t.play_count, t.is_favourite,
                 t.replaygain_track_db, t.replaygain_track_peak,
-                t.replaygain_album_db, t.replaygain_album_peak
+                t.replaygain_album_db, t.replaygain_album_peak,
+                t.source_kind, t.remote_id,
+                CASE
+                    WHEN t.source_kind = 'local' THEN 'local'
+                    WHEN cce.is_pinned = 1 AND cce.is_complete = 1 THEN 'pinned'
+                    WHEN cce.is_complete = 1 THEN 'cached'
+                    ELSE 'remote'
+                END AS cache_state
          FROM tracks t
          JOIN artists ar ON ar.id = t.artist_id
          JOIN albums al ON al.id = t.album_id
-         WHERE t.is_missing = 0
+         LEFT JOIN cloud_cache_entries cce ON cce.remote_id = t.remote_id AND cce.source_kind = t.source_kind
+         WHERE t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
          ORDER BY RANDOM()
-         LIMIT ?1",
-    )?;
+         LIMIT ?1"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let all: Vec<LibraryTrack> = stmt
         .query_map([fetch_cap], map_track_row)?
         .collect::<Result<Vec<_>, _>>()?;
@@ -2242,6 +2756,360 @@ mod tests {
                 .as_deref(),
             Some(hash_d.as_str())
         );
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn v4_to_v5_migration_and_gdrive_folder_isolation() {
+        let legacy = Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE music_folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL,
+                    path_norm TEXT NOT NULL UNIQUE,
+                    last_scanned_at INTEGER
+                );
+                CREATE TABLE artists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    name_norm TEXT NOT NULL UNIQUE,
+                    sort_name TEXT NOT NULL,
+                    cover_hash TEXT
+                );
+                CREATE TABLE albums (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    title_norm TEXT NOT NULL,
+                    artist_id INTEGER NOT NULL,
+                    year INTEGER,
+                    cover_hash TEXT,
+                    accent_palette_json TEXT,
+                    is_compilation INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(title_norm, artist_id)
+                );
+                CREATE TABLE tracks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    folder_id INTEGER NOT NULL,
+                    album_id INTEGER NOT NULL,
+                    artist_id INTEGER NOT NULL,
+                    path TEXT NOT NULL,
+                    path_norm TEXT NOT NULL UNIQUE,
+                    file_size INTEGER NOT NULL,
+                    mtime INTEGER NOT NULL,
+                    is_missing INTEGER NOT NULL DEFAULT 0,
+                    missing_since INTEGER,
+                    title TEXT NOT NULL,
+                    genre TEXT,
+                    codec TEXT NOT NULL,
+                    bitrate_kbps INTEGER,
+                    sample_rate INTEGER,
+                    channels INTEGER,
+                    track_number INTEGER,
+                    disc_number INTEGER,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    replaygain_track_db REAL,
+                    replaygain_track_peak REAL,
+                    replaygain_album_db REAL,
+                    replaygain_album_peak REAL,
+                    play_count INTEGER NOT NULL DEFAULT 0,
+                    is_favourite INTEGER NOT NULL DEFAULT 0,
+                    added_at INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+        init_schema(&legacy).unwrap();
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tonedeaf_v5_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("library.db");
+        let cover_dir = temp_dir.join("covers");
+        let mut conn = open_database(&db_path).unwrap();
+
+        let gdrive_folder = add_gdrive_folder(&conn, "drv_root_123", "My Drive / Music").unwrap();
+        assert_eq!(gdrive_folder.source_kind, "gdrive");
+        assert_eq!(gdrive_folder.remote_id.as_deref(), Some("drv_root_123"));
+
+        let artist_id = crate::library::ensure_artist(&conn, "Cloud Artist").unwrap();
+        conn.execute(
+            "INSERT INTO albums (title, title_norm, artist_id, year, is_compilation)
+             VALUES ('Cloud Album', 'cloud album', ?1, 2025, 0)",
+            [artist_id],
+        )
+        .unwrap();
+        let album_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO tracks (
+                folder_id, album_id, artist_id, path, path_norm, file_size, mtime,
+                title, codec, duration_ms, added_at, source_kind, remote_id, remote_md5
+             ) VALUES (
+                ?1, ?2, ?3, 'gdrive://file_abc', 'gdrive://file_abc', 30000000, 100,
+                'Cloud Track', 'FLAC', 240000, 100, 'gdrive', 'file_abc', 'md5xyz'
+             )",
+            params![gdrive_folder.id, album_id, artist_id],
+        )
+        .unwrap();
+
+        // Running local scan_library must NOT mark the gdrive track as missing.
+        let scanner = FakeScanner {
+            files: Mutex::new(vec![]),
+        };
+        let summary = scan_library(&mut conn, &scanner, &cover_dir, |_| {}).unwrap();
+        assert_eq!(summary.marked_missing, 0);
+
+        let albums = get_albums(&conn, 0, 10, "title").unwrap();
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].source_kind, "gdrive");
+        assert!(!albums[0].is_pinned_offline);
+
+        let tracks = get_tracks(&conn, 0, 10, false, "title", "asc").unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].source_kind, "gdrive");
+        assert_eq!(tracks[0].remote_id.as_deref(), Some("file_abc"));
+        assert_eq!(tracks[0].cache_state, "remote");
+
+        // Loudness missing list excludes gdrive tracks.
+        assert!(list_tracks_missing_replaygain(&conn).unwrap().is_empty());
+
+        assert_eq!(remove_all_gdrive_folders(&conn).unwrap(), 1);
+        assert!(get_tracks(&conn, 0, 10, false, "title", "asc").unwrap().is_empty());
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn local_track_shadows_duplicate_gdrive_track_and_unshadows_when_removed() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tonedeaf_dedup_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let conn = open_database(&temp_dir.join("library.db")).unwrap();
+
+        let local_folder = add_folder(&conn, "G:\\My Drive\\FLAC").unwrap();
+        let gdrive_folder = add_gdrive_folder(&conn, "root_flac", "My Drive / FLAC").unwrap();
+        let artist_id = crate::library::ensure_artist(&conn, "Radiohead").unwrap();
+        conn.execute(
+            "INSERT INTO albums (title, title_norm, artist_id, year, is_compilation)
+             VALUES ('OK Computer', 'ok computer', ?1, 1997, 0)",
+            [artist_id],
+        )
+        .unwrap();
+        let album_id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO tracks (
+                folder_id, album_id, artist_id, path, path_norm, file_size, mtime,
+                title, codec, track_number, disc_number, duration_ms, added_at, source_kind
+             ) VALUES (
+                ?1, ?2, ?3, 'G:\\My Drive\\FLAC\\01.flac', 'g:\\my drive\\flac\\01.flac',
+                31457280, 100, 'Airbag', 'FLAC', 1, 1, 284000, 100, 'local'
+             )",
+            params![local_folder.id, album_id, artist_id],
+        )
+        .unwrap();
+        let local_id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO tracks (
+                folder_id, album_id, artist_id, path, path_norm, file_size, mtime,
+                title, codec, track_number, disc_number, duration_ms, added_at,
+                source_kind, remote_id, remote_md5
+             ) VALUES (
+                ?1, ?2, ?3, 'gdrive://drv_1', 'gdrive://drv_1',
+                31457280, 100, 'Airbag', 'FLAC', 1, 1, 284000, 100,
+                'gdrive', 'drv_1', 'md5_1'
+             )",
+            params![gdrive_folder.id, album_id, artist_id],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO tracks (
+                folder_id, album_id, artist_id, path, path_norm, file_size, mtime,
+                title, codec, track_number, disc_number, duration_ms, added_at,
+                source_kind, remote_id, remote_md5
+             ) VALUES (
+                ?1, ?2, ?3, 'gdrive://drv_2', 'gdrive://drv_2',
+                28000000, 100, 'Paranoid Android', 'FLAC', 2, 1, 383000, 100,
+                'gdrive', 'drv_2', 'md5_2'
+             )",
+            params![gdrive_folder.id, album_id, artist_id],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO tracks_fts (rowid, title, artist_name, album_title, genre)
+             SELECT id, title, 'Radiohead', 'OK Computer', '' FROM tracks",
+            [],
+        )
+        .unwrap();
+
+        let tracks = get_tracks(&conn, 0, 50, false, "title", "asc").unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].title, "Airbag");
+        assert_eq!(tracks[0].source_kind, "local");
+        assert_eq!(tracks[1].title, "Paranoid Android");
+        assert_eq!(tracks[1].source_kind, "gdrive");
+
+        let albums = get_albums(&conn, 0, 10, "title").unwrap();
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].track_count, 2);
+        assert_eq!(albums[0].source_kind, "mixed");
+
+        let album_detail = get_album_detail(&conn, album_id).unwrap().unwrap();
+        assert_eq!(album_detail.album.track_count, 2);
+        assert_eq!(album_detail.tracks.len(), 2);
+
+        let artists = get_artists(&conn, 0, 10).unwrap();
+        assert_eq!(artists[0].track_count, 2);
+        let artist_detail = get_artist_detail(&conn, artist_id).unwrap().unwrap();
+        assert_eq!(artist_detail.artist.track_count, 2);
+        assert_eq!(artist_detail.tracks.len(), 2);
+
+        let home = get_home_feed(&conn).unwrap();
+        assert_eq!(home.stats.total_tracks, 2);
+
+        let search = search_library(&conn, "Airbag", 10).unwrap();
+        assert_eq!(search.tracks.len(), 1);
+        assert_eq!(search.tracks[0].source_kind, "local");
+
+        conn.execute("UPDATE tracks SET is_missing = 1 WHERE id = ?1", [local_id])
+            .unwrap();
+        let tracks_after = get_tracks(&conn, 0, 50, false, "title", "asc").unwrap();
+        assert_eq!(tracks_after.len(), 2);
+        assert!(tracks_after.iter().all(|t| t.source_kind == "gdrive"));
+        let albums_after = get_albums(&conn, 0, 10, "title").unwrap();
+        assert_eq!(albums_after[0].source_kind, "gdrive");
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn cloud_cache_lru_evicts_unpinned_and_preserves_pinned() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("tonedeaf_cloud_cache_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("lib.db");
+        let conn = open_database(&db_path).unwrap();
+
+        upsert_cloud_cache_entry(&conn, "r1", "gdrive", 1000, 500, false, "/cache/r1.part", 10)
+            .unwrap();
+        upsert_cloud_cache_entry(&conn, "r2", "gdrive", 1000, 600, true, "/cache/r2.flac", 20)
+            .unwrap();
+        upsert_cloud_cache_entry(&conn, "r3", "gdrive", 1000, 700, true, "/cache/r3.flac", 30)
+            .unwrap();
+
+        conn.execute("UPDATE cloud_cache_entries SET is_pinned = 1 WHERE remote_id = 'r1'", [])
+            .unwrap();
+
+        // Total = 1800 bytes. Limit = 1200 bytes.
+        // r1 is pinned so it must be preserved; r2 (accessed at 20) should be evicted, leaving 1200 bytes.
+        let evicted = evict_cloud_cache_lru(&conn, 1200, &["r3"]).unwrap();
+        assert_eq!(evicted, vec!["/cache/r2.flac".to_string()]);
+        assert!(get_cloud_cache_entry(&conn, "r1").unwrap().is_some());
+        assert!(get_cloud_cache_entry(&conn, "r2").unwrap().is_none());
+        assert!(get_cloud_cache_entry(&conn, "r3").unwrap().is_some());
+
+        let (total, pinned) = get_cloud_cache_stats(&conn).unwrap();
+        assert_eq!(total, 1200);
+        assert_eq!(pinned, 500);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn cloud_cache_unlimited_limit_zero_does_not_evict() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("tonedeaf_cloud_unlim_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("lib.db");
+        let conn = open_database(&db_path).unwrap();
+
+        upsert_cloud_cache_entry(&conn, "r1", "gdrive", 1000, 1000, true, "/cache/r1.flac", 10)
+            .unwrap();
+        upsert_cloud_cache_entry(&conn, "r2", "gdrive", 1000, 1000, true, "/cache/r2.flac", 20)
+            .unwrap();
+
+        let evicted = evict_cloud_cache_lru(&conn, 0, &[]).unwrap();
+        assert!(evicted.is_empty());
+        assert!(get_cloud_cache_entry(&conn, "r1").unwrap().is_some());
+        assert!(get_cloud_cache_entry(&conn, "r2").unwrap().is_some());
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn cloud_cache_clear_preserves_pinned_unless_requested() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("tonedeaf_cloud_clear_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("lib.db");
+        let conn = open_database(&db_path).unwrap();
+
+        upsert_cloud_cache_entry(&conn, "p1", "gdrive", 1000, 1000, true, "/cache/p1.flac", 10)
+            .unwrap();
+        upsert_cloud_cache_entry(&conn, "u1", "gdrive", 1000, 1000, true, "/cache/u1.flac", 20)
+            .unwrap();
+        set_cloud_cache_pinned(&conn, "p1", true).unwrap();
+
+        let cleared_unpinned = clear_cloud_cache_entries(&conn, false, &[]).unwrap();
+        assert_eq!(cleared_unpinned, vec!["/cache/u1.flac".to_string()]);
+        assert!(get_cloud_cache_entry(&conn, "p1").unwrap().is_some());
+        assert!(get_cloud_cache_entry(&conn, "u1").unwrap().is_none());
+
+        let cleared_all = clear_cloud_cache_entries(&conn, true, &[]).unwrap();
+        assert_eq!(cleared_all, vec!["/cache/p1.flac".to_string()]);
+        assert!(get_cloud_cache_entry(&conn, "p1").unwrap().is_none());
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn playlist_custom_cover_overrides_and_falls_back() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("tonedeaf_pl_cover_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("lib.db");
+        let conn = open_database(&db_path).unwrap();
+
+        let pl = create_playlist(&conn, "Road Trip").unwrap();
+        assert!(!pl.has_custom_cover);
+        assert_eq!(pl.cover_hash, None);
+
+        set_playlist_cover(&conn, pl.id, Some("abc123")).unwrap();
+        let detail = get_playlist_detail(&conn, pl.id).unwrap().unwrap();
+        assert_eq!(detail.playlist.cover_hash.as_deref(), Some("abc123"));
+        assert!(detail.playlist.has_custom_cover);
+
+        let listed = list_playlists(&conn).unwrap();
+        assert_eq!(listed[0].cover_hash.as_deref(), Some("abc123"));
+        assert!(listed[0].has_custom_cover);
+
+        set_playlist_cover(&conn, pl.id, None).unwrap();
+        let reset = get_playlist_detail(&conn, pl.id).unwrap().unwrap();
+        assert_eq!(reset.playlist.cover_hash, None);
+        assert!(!reset.playlist.has_custom_cover);
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&temp_dir);

@@ -36,10 +36,14 @@ export function StatsView() {
   const stats = homeFeed?.stats;
   const mostPlayed = homeFeed?.most_played_tracks ?? [];
   const unknownTrack = tracks.find(
-    (t) => t.artist === "Unknown Artist" || t.album === "Unknown Album"
+    (t) =>
+      t.source_kind !== "gdrive" &&
+      (t.artist === "Unknown Artist" || t.album === "Unknown Album")
   );
   const unknownAlbum = albums.find(
-    (a) => a.title === "Unknown Album" || a.artist === "Unknown Artist"
+    (a) =>
+      a.source_kind !== "gdrive" &&
+      (a.title === "Unknown Album" || a.artist === "Unknown Artist")
   );
 
   const dayMap = new Map<string, number>();

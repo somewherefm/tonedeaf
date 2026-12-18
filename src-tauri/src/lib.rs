@@ -8,22 +8,38 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
-use tonedeaf_audio_rust::{analyze_track_loudness, RustAudioEngine};
+use tonedeaf_audio_rust::{
+    analyze_track_loudness, download_cloud_track_complete, CloudMediaResolver, CloudStreamSpec,
+    RustAudioEngine,
+};
 use tonedeaf_core::db::{
-    add_folder, add_tracks_to_playlist, create_playlist, delete_playlist,
-    dismiss_unparsable_file, get_album_detail, get_albums, get_artist_detail, get_artists,
-    get_history, get_home_feed, get_listening_stats, get_lyrics_offset_ms,
-    get_or_compute_album_accent, get_playlist_detail, get_random_tracks_excluding, get_setting,
-    get_track_by_id, get_track_by_path_norm, get_tracks, get_tracks_by_ids,
-    clear_radio_history, list_folders, list_playlists, list_radio_favourites, list_radio_history,
-    list_tracks_missing_replaygain, list_unparsable_files, load_queue_state,
-    mark_radio_favourite_unavailable, move_playlist_track, open_database, record_play,
-    record_radio_history, remove_folder, remove_playlist_track, remove_radio_favourite,
-    rename_playlist, save_playback_position, save_queue_state, search_library,
-    set_lyrics_offset_ms, set_setting, toggle_favourite, update_track_replaygain,
-    upsert_radio_favourite, AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, HistoryEntry,
-    HomeFeed, LibraryTrack, ListeningStats, MusicFolder, PlaylistDetail, PlaylistSummary,
-    RadioFavourite, RadioHistoryEntry, SearchResults, UnparsableFile,
+    add_folder, add_tracks_to_playlist, clear_cloud_cache_entries, create_playlist,
+    delete_playlist,
+    dismiss_unparsable_file, evict_cloud_cache_lru, get_album_detail, get_albums,
+    get_artist_detail, get_artists, get_cloud_cache_entry, get_cloud_cache_stats,
+    get_gdrive_track_stream_meta, get_history, get_home_feed, get_listening_stats,
+    get_lyrics_offset_ms, get_or_compute_album_accent, get_playlist_detail,
+    get_random_tracks_excluding, get_setting, get_track_by_id, get_track_by_path_norm,
+    get_tracks, get_tracks_by_ids, clear_radio_history, list_album_gdrive_remote_ids,
+    list_folders, list_playlists,
+    list_radio_favourites, list_radio_history, list_tracks_missing_replaygain,
+    list_unparsable_files, load_queue_state, mark_radio_favourite_unavailable, move_playlist_track,
+    open_database, record_play, record_radio_history, remove_all_gdrive_folders, remove_folder,
+    remove_playlist_track, remove_radio_favourite, rename_playlist, save_playback_position,
+    save_queue_state, search_library, set_cloud_cache_pinned, set_lyrics_offset_ms, set_playlist_cover, set_setting,
+    toggle_favourite,
+    touch_cloud_cache_entry, update_track_replaygain, upsert_cloud_cache_entry,
+    upsert_radio_favourite, add_gdrive_folder, AlbumDetail, AlbumSummary, ArtistDetail,
+    ArtistSummary, HistoryEntry, HomeFeed, LibraryTrack, ListeningStats, MusicFolder,
+    PlaylistDetail, PlaylistSummary, RadioFavourite, RadioHistoryEntry, SearchResults,
+    UnparsableFile,
+};
+use tonedeaf_core::gdrive::sync_gdrive_libraries;
+use tonedeaf_core::gdrive_auth::{
+    connect_with_loopback, disconnect_account, get_valid_access_token,
+    get_valid_access_token_with_force, list_drive_folders, GdriveFolderItem, GdriveStatus,
+    KeyringTokenStore, TokenStore, DEFAULT_CLOUD_CACHE_LIMIT_BYTES, GDRIVE_API_BASE,
+    GDRIVE_REVOKE_ENDPOINT, GDRIVE_SESSION_EXPIRED_PREFIX, GDRIVE_TOKEN_ENDPOINT,
 };
 use tonedeaf_core::library::{
     ensure_cover_cached, extract_track_metadata, normalize_path, scan_library, ArtworkAccent,
@@ -44,7 +60,8 @@ use tonedeaf_core::playback::{
 };
 use tonedeaf_core::playlist_io::{export_playlist_m3u8, import_playlist_m3u8, M3uImportSummary};
 use tonedeaf_core::plugins::{
-    builtin_plugins, default_plugin_allowlists, PluginDescriptor, ONLINE_RADIO_PLUGIN_ID,
+    builtin_plugins, default_plugin_allowlists, PluginDescriptor, GOOGLE_DRIVE_PLUGIN_ID,
+    ONLINE_RADIO_PLUGIN_ID,
 };
 use tonedeaf_core::skins::{
     build_builtin_spotify_tui_css, build_skin_css_with_placeholders, builtin_clean_skin_summary,
@@ -99,6 +116,12 @@ pub struct AppState {
     pub mb_rate_gate: Arc<tokio::sync::Mutex<Option<Instant>>>,
     pub network_governor: Arc<NetworkGovernor>,
     pub radio_session: Arc<Mutex<RadioSessionState>>,
+    pub gdrive_refresh_lock: Arc<Mutex<()>>,
+    pub gdrive_session_expired: Arc<AtomicBool>,
+    pub gdrive_syncing: Arc<AtomicBool>,
+    pub gdrive_cached_token: Arc<Mutex<Option<(String, Instant)>>>,
+    pub cloud_cache_dir: PathBuf,
+    pub cloud_resolver: Arc<dyn CloudMediaResolver>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -916,7 +939,11 @@ fn spawn_background_scan(app: &AppHandle, state: &AppState) -> bool {
 fn sync_folder_watcher(state: &AppState) {
     if let Ok(conn) = state.db.lock() {
         if let Ok(folders) = list_folders(&conn) {
-            let roots = folders.into_iter().map(|f| f.path).collect();
+            let roots = folders
+                .into_iter()
+                .filter(|f| f.source_kind == "local")
+                .map(|f| f.path)
+                .collect();
             let _ = state.watch_tx.send(WatcherControl::SyncRoots(roots));
         }
     }
@@ -974,6 +1001,9 @@ fn open_external_audio_files(app: &AppHandle, raw_paths: &[String]) -> Result<()
                     replaygain_track_peak: extracted.replaygain_track_peak,
                     replaygain_album_db: extracted.replaygain_album_db,
                     replaygain_album_peak: extracted.replaygain_album_peak,
+                    source_kind: "local".to_string(),
+                    remote_id: None,
+                    cache_state: "local".to_string(),
                 });
             }
         }
@@ -1442,7 +1472,13 @@ fn cmd_remove_folder(state: State<'_, AppState>, folder_id: i64) -> Result<(), S
 
 #[tauri::command]
 fn cmd_start_scan(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
-    Ok(spawn_background_scan(&app, &state))
+    let local_started = spawn_background_scan(&app, &state);
+    let gdrive_started = if !state.network_governor.is_offline() {
+        spawn_gdrive_sync(&app, &state, false)
+    } else {
+        false
+    };
+    Ok(local_started || gdrive_started)
 }
 
 #[tauri::command]
@@ -1703,6 +1739,27 @@ fn cmd_rename_playlist(
 }
 
 #[tauri::command]
+fn cmd_set_playlist_cover(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    image_path: Option<String>,
+) -> Result<Option<String>, String> {
+    let cover_hash = match image_path {
+        Some(path) => {
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("Failed to read cover image '{path}': {e}"))?;
+            let hash = ensure_cover_cached(&bytes, &state.cover_dir)
+                .ok_or_else(|| "Unsupported or invalid cover image.".to_string())?;
+            Some(hash)
+        }
+        None => None,
+    };
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    set_playlist_cover(&conn, playlist_id, cover_hash.as_deref()).map_err(|e| e.to_string())?;
+    Ok(cover_hash)
+}
+
+#[tauri::command]
 fn cmd_delete_playlist(state: State<'_, AppState>, playlist_id: i64) -> Result<(), String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     delete_playlist(&conn, playlist_id).map_err(|e| e.to_string())
@@ -1851,6 +1908,14 @@ fn cmd_update_track_metadata(
     track_id: i64,
     update: TrackMetadataUpdate,
 ) -> Result<MetadataUpdateResult, String> {
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        if let Some(track) = get_track_by_id(&conn, track_id).map_err(|e| e.to_string())? {
+            if track.source_kind != "local" {
+                return Err("Metadata editing is disabled for Google Drive tracks.".to_string());
+            }
+        }
+    }
     let audio_snap = state.audio.state();
     let is_active_loaded = audio_snap.status != PlaybackStatus::Stopped
         && state
@@ -1905,7 +1970,16 @@ fn cmd_update_album_metadata(
         let detail = get_album_detail(&conn, album_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "album not found".to_string())?;
-        detail.tracks.into_iter().map(|t| (t.id, t.path)).collect()
+        let local_tracks: Vec<(i64, String)> = detail
+            .tracks
+            .into_iter()
+            .filter(|t| t.source_kind == "local")
+            .map(|t| (t.id, t.path))
+            .collect();
+        if local_tracks.is_empty() {
+            return Err("Metadata editing is disabled for Google Drive albums.".to_string());
+        }
+        local_tracks
     };
     let track_ids: Vec<i64> = tracks_info.iter().map(|(id, _)| *id).collect();
 
@@ -2743,6 +2817,595 @@ fn cmd_set_plugin_enabled(
     Ok(builtin_plugins(&map))
 }
 
+fn build_gdrive_status(state: &AppState) -> Result<GdriveStatus, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let enabled = is_plugin_enabled(&conn, GOOGLE_DRIVE_PLUGIN_ID);
+    let client_id = get_setting(&conn, "gdrive_client_id")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let cache_limit_bytes = get_setting(&conn, "gdrive_cache_limit_bytes")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_CLOUD_CACHE_LIMIT_BYTES);
+    let (cache_bytes_used, cache_pinned_bytes) =
+        get_cloud_cache_stats(&conn).unwrap_or((0, 0));
+    drop(conn);
+
+    let store = KeyringTokenStore;
+    let tokens = store.load_tokens().ok().flatten();
+    let has_client_secret = store
+        .load_client_secret()
+        .ok()
+        .flatten()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    Ok(GdriveStatus {
+        enabled,
+        client_id_configured: !client_id.trim().is_empty(),
+        client_id,
+        has_client_secret,
+        connected: tokens.is_some(),
+        session_expired: state.gdrive_session_expired.load(Ordering::Acquire),
+        account_email: tokens.and_then(|t| t.account_email),
+        cache_bytes_used,
+        cache_pinned_bytes,
+        cache_limit_bytes,
+    })
+}
+
+#[tauri::command]
+fn cmd_gdrive_get_status(state: State<'_, AppState>) -> Result<GdriveStatus, String> {
+    build_gdrive_status(&state)
+}
+
+#[tauri::command]
+fn cmd_gdrive_save_credentials(
+    state: State<'_, AppState>,
+    client_id: String,
+    client_secret: Option<String>,
+    clear_secret: Option<bool>,
+) -> Result<GdriveStatus, String> {
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        set_setting(&conn, "gdrive_client_id", client_id.trim()).map_err(|e| e.to_string())?;
+    }
+    let store = KeyringTokenStore;
+    if clear_secret.unwrap_or(false) {
+        store.delete_client_secret().map_err(|e| e.to_string())?;
+    } else if let Some(secret) = client_secret {
+        let trimmed = secret.trim();
+        if !trimmed.is_empty() {
+            store
+                .save_client_secret(trimmed)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    build_gdrive_status(&state)
+}
+
+#[tauri::command]
+async fn cmd_gdrive_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GdriveStatus, String> {
+    let client_id = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        if !is_plugin_enabled(&conn, GOOGLE_DRIVE_PLUGIN_ID) {
+            return Err("Google Drive plugin is disabled in Settings -> Plugins.".to_string());
+        }
+        get_setting(&conn, "gdrive_client_id")
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    };
+
+    let governor = Arc::clone(&state.network_governor);
+    let session_expired = Arc::clone(&state.gdrive_session_expired);
+
+    tokio::task::spawn_blocking(move || {
+        let store = KeyringTokenStore;
+        let client_secret = store.load_client_secret().map_err(|e| e.to_string())?;
+        connect_with_loopback(
+            &client_id,
+            client_secret.as_deref(),
+            |url| {
+                open::that(url).map_err(|e| {
+                    tonedeaf_core::traits::CoreError::Storage(format!(
+                        "failed to open browser: {e}"
+                    ))
+                })
+            },
+            GDRIVE_TOKEN_ENDPOINT,
+            GDRIVE_API_BASE,
+            &governor,
+            &store,
+        )
+        .map_err(|e| e.to_string())?;
+        session_expired.store(false, Ordering::Release);
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let status = build_gdrive_status(&state)?;
+    if let Ok(mut guard) = state.gdrive_cached_token.lock() {
+        *guard = None;
+    }
+    let _ = app.emit("gdrive:auth-changed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+async fn cmd_gdrive_disconnect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    remove_folders: bool,
+) -> Result<GdriveStatus, String> {
+    let governor = Arc::clone(&state.network_governor);
+    tokio::task::spawn_blocking(move || {
+        let store = KeyringTokenStore;
+        disconnect_account(GDRIVE_REVOKE_ENDPOINT, &governor, &store).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    state.gdrive_session_expired.store(false, Ordering::Release);
+    if let Ok(mut guard) = state.gdrive_cached_token.lock() {
+        *guard = None;
+    }
+    if remove_folders {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let _ = remove_all_gdrive_folders(&conn).map_err(|e| e.to_string())?;
+    }
+
+    let status = build_gdrive_status(&state)?;
+    if let Ok(mut guard) = state.gdrive_cached_token.lock() {
+        *guard = None;
+    }
+    let _ = app.emit("gdrive:auth-changed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+async fn cmd_gdrive_list_folders(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    parent_id: Option<String>,
+) -> Result<Vec<GdriveFolderItem>, String> {
+    let client_id = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        if !is_plugin_enabled(&conn, GOOGLE_DRIVE_PLUGIN_ID) {
+            return Err("Google Drive plugin is disabled in Settings -> Plugins.".to_string());
+        }
+        get_setting(&conn, "gdrive_client_id")
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    };
+
+    let parent = parent_id.unwrap_or_else(|| "root".to_string());
+    let governor = Arc::clone(&state.network_governor);
+    let refresh_lock = Arc::clone(&state.gdrive_refresh_lock);
+    let session_expired = Arc::clone(&state.gdrive_session_expired);
+
+    let res = tokio::task::spawn_blocking(move || {
+        let store = KeyringTokenStore;
+        let client_secret = store.load_client_secret().map_err(|e| e.to_string())?;
+        let access_token = get_valid_access_token(
+            &client_id,
+            client_secret.as_deref(),
+            GDRIVE_TOKEN_ENDPOINT,
+            &refresh_lock,
+            &governor,
+            &store,
+        )
+        .map_err(|e| e.to_string())?;
+        list_drive_folders(&access_token, &parent, GDRIVE_API_BASE, &governor)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Err(ref err_msg) = res {
+        if err_msg.contains(GDRIVE_SESSION_EXPIRED_PREFIX) {
+            session_expired.store(true, Ordering::Release);
+            if let Ok(status) = build_gdrive_status(&state) {
+                let _ = app.emit("gdrive:auth-changed", &status);
+            }
+        }
+    }
+
+    res
+}
+
+#[tauri::command]
+fn cmd_gdrive_add_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    remote_id: String,
+    display_name: String,
+) -> Result<MusicFolder, String> {
+    let folder = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        if !is_plugin_enabled(&conn, GOOGLE_DRIVE_PLUGIN_ID) {
+            return Err("Google Drive plugin is disabled in Settings -> Plugins.".to_string());
+        }
+        add_gdrive_folder(&conn, &remote_id, &display_name).map_err(|e| e.to_string())?
+    };
+    let _ = spawn_gdrive_sync(&app, &state, true);
+    Ok(folder)
+}
+
+fn spawn_gdrive_sync(app: &AppHandle, state: &AppState, force_full: bool) -> bool {
+    let (enabled, client_id) = match state.db.lock() {
+        Ok(conn) => (
+            is_plugin_enabled(&conn, GOOGLE_DRIVE_PLUGIN_ID),
+            get_setting(&conn, "gdrive_client_id")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        ),
+        Err(_) => return false,
+    };
+    if !enabled || client_id.trim().is_empty() || state.network_governor.is_offline() {
+        return false;
+    }
+    let store = KeyringTokenStore;
+    if store.load_tokens().ok().flatten().is_none() {
+        return false;
+    }
+    if state
+        .gdrive_syncing
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return false;
+    }
+
+    let handle = app.clone();
+    let db_path = state.db_path.clone();
+    let cover_dir = state.cover_dir.clone();
+    let governor = Arc::clone(&state.network_governor);
+    let refresh_lock = Arc::clone(&state.gdrive_refresh_lock);
+    let session_expired = Arc::clone(&state.gdrive_session_expired);
+    let syncing_flag = Arc::clone(&state.gdrive_syncing);
+
+    std::thread::Builder::new()
+        .name("tonedeaf-gdrive-sync".into())
+        .spawn(move || {
+            let _ = handle.emit("gdrive:sync-state", true);
+            let result: Result<ScanSummary, String> = (|| {
+                let store = KeyringTokenStore;
+                let client_secret = store.load_client_secret().map_err(|e| e.to_string())?;
+                let access_token = get_valid_access_token(
+                    &client_id,
+                    client_secret.as_deref(),
+                    GDRIVE_TOKEN_ENDPOINT,
+                    &refresh_lock,
+                    &governor,
+                    &store,
+                )
+                .map_err(|e| e.to_string())?;
+                let mut conn = open_database(&db_path).map_err(|e| e.to_string())?;
+                sync_gdrive_libraries(
+                    &mut conn,
+                    &access_token,
+                    GDRIVE_API_BASE,
+                    &cover_dir,
+                    Arc::clone(&governor),
+                    force_full,
+                    |progress| {
+                        let _ = handle.emit("library:scan_progress", progress);
+                    },
+                )
+                .map_err(|e| e.to_string())
+            })();
+
+            syncing_flag.store(false, Ordering::SeqCst);
+            let _ = handle.emit("gdrive:sync-state", false);
+            match result {
+                Ok(summary) => {
+                    let _ = handle.emit("library:updated", summary);
+                }
+                Err(err) => {
+                    if err.contains(GDRIVE_SESSION_EXPIRED_PREFIX) {
+                        session_expired.store(true, Ordering::Release);
+                    }
+                    let _ = handle.emit("library:scan_error", err);
+                }
+            }
+        })
+        .ok();
+
+    true
+}
+
+#[tauri::command]
+fn cmd_gdrive_sync_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force_full: Option<bool>,
+) -> Result<bool, String> {
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        if !is_plugin_enabled(&conn, GOOGLE_DRIVE_PLUGIN_ID) {
+            return Err("Google Drive plugin is disabled in Settings -> Plugins.".to_string());
+        }
+    }
+    if state.network_governor.is_offline() {
+        return Err("Offline Mode is enabled. Disable Offline Mode to sync Google Drive.".to_string());
+    }
+    Ok(spawn_gdrive_sync(&app, &state, force_full.unwrap_or(false)))
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct GdrivePinProgressPayload {
+    active: bool,
+    completed: usize,
+    total: usize,
+    label: String,
+}
+
+fn remove_cache_files(cache_dir: &Path, paths: Vec<String>) {
+    for path in paths {
+        let _ = std::fs::remove_file(&path);
+        let p = Path::new(&path);
+        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+            let _ = std::fs::remove_file(cache_dir.join(format!("{stem}.part")));
+            let _ = std::fs::remove_file(cache_dir.join(format!("{stem}.map")));
+        }
+    }
+}
+
+fn active_playing_remote_id(state: &AppState) -> Option<String> {
+    state
+        .current_track
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|t| t.remote_id.clone()))
+}
+
+fn validate_track_playable(state: &AppState, track: &LibraryTrack) -> Result<(), String> {
+    if track.source_kind != "gdrive" && !track.path.starts_with("gdrive://") {
+        return Ok(());
+    }
+    let remote_id = track
+        .remote_id
+        .as_deref()
+        .or_else(|| track.path.strip_prefix("gdrive://"))
+        .unwrap_or("");
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    if !is_plugin_enabled(&conn, GOOGLE_DRIVE_PLUGIN_ID) {
+        return Err("Google Drive plugin is disabled. Enable it in Settings -> Plugins.".into());
+    }
+    if state.network_governor.is_offline() {
+        let cached_ok = get_cloud_cache_entry(&conn, remote_id)
+            .ok()
+            .flatten()
+            .is_some_and(|e| e.is_complete && Path::new(&e.local_path).exists());
+        if !cached_ok {
+            return Err(
+                "Offline Mode is enabled and this Google Drive track is not downloaded for offline playback."
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cmd_gdrive_set_cache_limit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    limit_bytes: u64,
+) -> Result<GdriveStatus, String> {
+    let evicted = {
+        let active_remote = active_playing_remote_id(&state);
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        set_setting(&conn, "gdrive_cache_limit_bytes", &limit_bytes.to_string())
+            .map_err(|e| e.to_string())?;
+        if limit_bytes > 0 {
+            let keep: Vec<&str> = active_remote.as_deref().into_iter().collect();
+            evict_cloud_cache_lru(&conn, limit_bytes, &keep).map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        }
+    };
+    if !evicted.is_empty() {
+        remove_cache_files(&state.cloud_cache_dir, evicted);
+        let _ = app.emit("gdrive:cache-updated", ());
+        let _ = app.emit("library:updated", ());
+    }
+    build_gdrive_status(&state)
+}
+
+#[tauri::command]
+async fn cmd_gdrive_pin_track(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    track_id: i64,
+    pinned: bool,
+) -> Result<GdriveStatus, String> {
+    let (remote_id, title) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let track = get_track_by_id(&conn, track_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Track not found".to_string())?;
+        if track.source_kind != "gdrive" {
+            return Err("Only Google Drive tracks can be pinned for offline playback.".into());
+        }
+        let remote_id = track
+            .remote_id
+            .ok_or_else(|| "Track is missing Google Drive file ID.".to_string())?;
+        if pinned && !is_plugin_enabled(&conn, GOOGLE_DRIVE_PLUGIN_ID) {
+            return Err("Google Drive plugin is disabled in Settings -> Plugins.".into());
+        }
+        (remote_id, track.title)
+    };
+
+    if pinned {
+        let _ = app.emit(
+            "gdrive:pin-progress",
+            GdrivePinProgressPayload {
+                active: true,
+                completed: 0,
+                total: 1,
+                label: title,
+            },
+        );
+        let resolver = Arc::clone(&state.cloud_resolver);
+        let uri = format!("gdrive://{remote_id}");
+        let dl_res = tokio::task::spawn_blocking(move || {
+            let cancel = Arc::new(AtomicBool::new(false));
+            download_cloud_track_complete(&resolver, &uri, cancel)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let _ = app.emit(
+            "gdrive:pin-progress",
+            GdrivePinProgressPayload {
+                active: false,
+                completed: 1,
+                total: 1,
+                label: String::new(),
+            },
+        );
+        dl_res.map_err(|e| e.to_string())?;
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        set_cloud_cache_pinned(&conn, &remote_id, true).map_err(|e| e.to_string())?;
+    } else {
+        let active_remote = active_playing_remote_id(&state);
+        let evicted = {
+            let conn = state.db.lock().map_err(|e| e.to_string())?;
+            set_cloud_cache_pinned(&conn, &remote_id, false).map_err(|e| e.to_string())?;
+            let limit_bytes = get_setting(&conn, "gdrive_cache_limit_bytes")
+                .ok()
+                .flatten()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(DEFAULT_CLOUD_CACHE_LIMIT_BYTES);
+            if limit_bytes > 0 {
+                let keep: Vec<&str> = active_remote.as_deref().into_iter().collect();
+                evict_cloud_cache_lru(&conn, limit_bytes, &keep).map_err(|e| e.to_string())?
+            } else {
+                Vec::new()
+            }
+        };
+        if !evicted.is_empty() {
+            remove_cache_files(&state.cloud_cache_dir, evicted);
+        }
+    }
+
+    let _ = app.emit("gdrive:cache-updated", ());
+    let _ = app.emit("library:updated", ());
+    build_gdrive_status(&state)
+}
+
+#[tauri::command]
+async fn cmd_gdrive_pin_album(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    album_id: i64,
+    pinned: bool,
+) -> Result<GdriveStatus, String> {
+    let tracks = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        if pinned && !is_plugin_enabled(&conn, GOOGLE_DRIVE_PLUGIN_ID) {
+            return Err("Google Drive plugin is disabled in Settings -> Plugins.".into());
+        }
+        list_album_gdrive_remote_ids(&conn, album_id).map_err(|e| e.to_string())?
+    };
+
+    if tracks.is_empty() {
+        return build_gdrive_status(&state);
+    }
+
+    if pinned {
+        let total = tracks.len();
+        let resolver = Arc::clone(&state.cloud_resolver);
+        let db = Arc::clone(&state.db);
+        let app_bg = app.clone();
+        let dl_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let cancel = Arc::new(AtomicBool::new(false));
+            for (idx, (remote_id, title)) in tracks.into_iter().enumerate() {
+                let _ = app_bg.emit(
+                    "gdrive:pin-progress",
+                    GdrivePinProgressPayload {
+                        active: true,
+                        completed: idx,
+                        total,
+                        label: title,
+                    },
+                );
+                let uri = format!("gdrive://{remote_id}");
+                download_cloud_track_complete(&resolver, &uri, Arc::clone(&cancel))
+                    .map_err(|e| e.to_string())?;
+                let conn = db.lock().map_err(|e| e.to_string())?;
+                set_cloud_cache_pinned(&conn, &remote_id, true).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let _ = app.emit(
+            "gdrive:pin-progress",
+            GdrivePinProgressPayload {
+                active: false,
+                completed: total,
+                total,
+                label: String::new(),
+            },
+        );
+        dl_res?;
+    } else {
+        let active_remote = active_playing_remote_id(&state);
+        let evicted = {
+            let conn = state.db.lock().map_err(|e| e.to_string())?;
+            for (remote_id, _) in &tracks {
+                set_cloud_cache_pinned(&conn, remote_id, false).map_err(|e| e.to_string())?;
+            }
+            let limit_bytes = get_setting(&conn, "gdrive_cache_limit_bytes")
+                .ok()
+                .flatten()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(DEFAULT_CLOUD_CACHE_LIMIT_BYTES);
+            if limit_bytes > 0 {
+                let keep: Vec<&str> = active_remote.as_deref().into_iter().collect();
+                evict_cloud_cache_lru(&conn, limit_bytes, &keep).map_err(|e| e.to_string())?
+            } else {
+                Vec::new()
+            }
+        };
+        if !evicted.is_empty() {
+            remove_cache_files(&state.cloud_cache_dir, evicted);
+        }
+    }
+
+    let _ = app.emit("gdrive:cache-updated", ());
+    let _ = app.emit("library:updated", ());
+    build_gdrive_status(&state)
+}
+
+#[tauri::command]
+fn cmd_gdrive_clear_cache(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    include_pinned: bool,
+) -> Result<GdriveStatus, String> {
+    let active_remote = active_playing_remote_id(&state);
+    let removed = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let keep: Vec<&str> = active_remote.as_deref().into_iter().collect();
+        clear_cloud_cache_entries(&conn, include_pinned, &keep).map_err(|e| e.to_string())?
+    };
+    remove_cache_files(&state.cloud_cache_dir, removed);
+    let _ = app.emit("gdrive:cache-updated", ());
+    let _ = app.emit("library:updated", ());
+    build_gdrive_status(&state)
+}
+
 #[tauri::command]
 async fn cmd_radio_search(
     state: State<'_, AppState>,
@@ -3120,6 +3783,7 @@ fn cmd_player_play_track(
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "track not found".to_string())?
     };
+    validate_track_playable(&state, &track)?;
 
     if let Ok(mut rs) = state.radio_session.lock() {
         let was_active = rs.active_station.is_some() || rs.saved_local.is_some();
@@ -3187,6 +3851,11 @@ fn cmd_player_play_tracks(
     if tracks.is_empty() {
         return Err("no playable tracks provided".into());
     }
+    if !force_shuffle.unwrap_or(false) {
+        if let Some(target) = tracks.get(start_index.min(tracks.len() - 1)) {
+            validate_track_playable(&state, target)?;
+        }
+    }
 
     if let Ok(mut rs) = state.radio_session.lock() {
         let was_active = rs.active_station.is_some() || rs.saved_local.is_some();
@@ -3203,6 +3872,7 @@ fn cmd_player_play_tracks(
         q.set_queue(tracks, start_index, source, force_shuffle)
             .ok_or_else(|| "empty queue".to_string())?
     };
+    validate_track_playable(&state, &first)?;
     persist_queue(&state.db, &state.queue);
     emit_queue(&app, &state.queue);
     sync_next_gapless_uri(state.audio.as_ref(), &state.queue, &state.replaygain_mode);
@@ -3722,6 +4392,7 @@ fn cmd_queue_play_next(
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "track not found".to_string())?
     };
+    validate_track_playable(&state, &track)?;
 
     if let Ok(mut rs) = state.radio_session.lock() {
         let was_active = rs.active_station.is_some() || rs.saved_local.is_some();
@@ -3779,6 +4450,7 @@ fn cmd_queue_add(
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "track not found".to_string())?
     };
+    validate_track_playable(&state, &track)?;
 
     if let Ok(mut rs) = state.radio_session.lock() {
         let was_active = rs.active_station.is_some() || rs.saved_local.is_some();
@@ -3932,6 +4604,210 @@ fn cmd_queue_clear(app: AppHandle, state: State<'_, AppState>) -> Result<QueueSn
     Ok(snap)
 }
 
+struct DesktopCloudResolver {
+    db: Arc<Mutex<Connection>>,
+    cache_dir: PathBuf,
+    network_governor: Arc<NetworkGovernor>,
+    refresh_lock: Arc<Mutex<()>>,
+    session_expired: Arc<AtomicBool>,
+    app_handle: AppHandle,
+    current_track: Arc<Mutex<Option<LibraryTrack>>>,
+    cached_token: Arc<Mutex<Option<(String, Instant)>>>,
+}
+
+impl CloudMediaResolver for DesktopCloudResolver {
+    fn resolve(&self, uri: &str) -> Result<CloudStreamSpec, tonedeaf_core::traits::CoreError> {
+        let remote_id = uri.strip_prefix("gdrive://").ok_or_else(|| {
+            tonedeaf_core::traits::CoreError::Audio(format!("invalid gdrive URI: {uri}"))
+        })?;
+        let offline_mode = self.network_governor.is_offline();
+
+        let (file_size, extension, is_complete_on_disk) = {
+            let conn = self.db.lock().map_err(|e| {
+                tonedeaf_core::traits::CoreError::Storage(format!("db lock failed: {e}"))
+            })?;
+            if !is_plugin_enabled(&conn, GOOGLE_DRIVE_PLUGIN_ID) {
+                return Err(tonedeaf_core::traits::CoreError::Audio(
+                    "Google Drive plugin is disabled".to_string(),
+                ));
+            }
+            let (size, ext) = get_gdrive_track_stream_meta(&conn, remote_id)?
+                .ok_or_else(|| {
+                    tonedeaf_core::traits::CoreError::Audio(format!(
+                        "Google Drive track '{remote_id}' not found in library"
+                    ))
+                })?;
+            let entry = get_cloud_cache_entry(&conn, remote_id)?;
+            let complete = entry
+                .as_ref()
+                .is_some_and(|e| e.is_complete && Path::new(&e.local_path).exists());
+            if entry.is_some() {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let _ = touch_cloud_cache_entry(&conn, remote_id, now);
+            }
+            (size, ext, complete)
+        };
+
+        if offline_mode && !is_complete_on_disk {
+            return Err(tonedeaf_core::traits::CoreError::Audio(
+                "Offline mode is enabled and this Google Drive track is not cached locally"
+                    .to_string(),
+            ));
+        }
+
+        let access_token = if is_complete_on_disk {
+            String::new()
+        } else {
+            self.access_token(false)?
+        };
+
+        Ok(CloudStreamSpec {
+            remote_id: remote_id.to_string(),
+            url: format!("{GDRIVE_API_BASE}/files/{remote_id}?alt=media"),
+            file_size,
+            extension,
+            cache_dir: self.cache_dir.clone(),
+            offline_mode,
+            access_token,
+        })
+    }
+
+    fn access_token(&self, force_refresh: bool) -> Result<String, tonedeaf_core::traits::CoreError> {
+        if !force_refresh {
+            if let Ok(guard) = self.cached_token.lock() {
+                if let Some((ref tok, fetched_at)) = *guard {
+                    if fetched_at.elapsed() < Duration::from_secs(300) {
+                        return Ok(tok.clone());
+                    }
+                }
+            }
+        }
+        let client_id = {
+            let conn = self.db.lock().map_err(|e| {
+                tonedeaf_core::traits::CoreError::Storage(format!("db lock failed: {e}"))
+            })?;
+            get_setting(&conn, "gdrive_client_id")
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        };
+        if client_id.trim().is_empty() {
+            return Err(tonedeaf_core::traits::CoreError::Audio(
+                "Google Drive Client ID is not configured".to_string(),
+            ));
+        }
+        let store = KeyringTokenStore;
+        let client_secret = store.load_client_secret()?;
+        match get_valid_access_token_with_force(
+            &client_id,
+            client_secret.as_deref(),
+            GDRIVE_TOKEN_ENDPOINT,
+            &self.refresh_lock,
+            &self.network_governor,
+            &store,
+            force_refresh,
+        ) {
+            Ok(tok) => {
+                self.session_expired.store(false, Ordering::Release);
+                if let Ok(mut guard) = self.cached_token.lock() {
+                    *guard = Some((tok.clone(), Instant::now()));
+                }
+                Ok(tok)
+            }
+            Err(e) => {
+                if let Ok(mut guard) = self.cached_token.lock() {
+                    *guard = None;
+                }
+                if e.to_string().contains(GDRIVE_SESSION_EXPIRED_PREFIX) {
+                    self.session_expired.store(true, Ordering::Release);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn record_bytes(&self, bytes: u64) {
+        self.network_governor
+            .record_transfer("www.googleapis.com", "gdrive stream", bytes);
+    }
+
+    fn on_cache_progress(&self, remote_id: &str, cached_bytes: u64, local_path: &Path) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Ok(conn) = self.db.lock() {
+            let file_size = get_gdrive_track_stream_meta(&conn, remote_id)
+                .ok()
+                .flatten()
+                .map(|(s, _)| s)
+                .unwrap_or(cached_bytes);
+            let _ = upsert_cloud_cache_entry(
+                &conn,
+                remote_id,
+                "gdrive",
+                file_size,
+                cached_bytes,
+                false,
+                &local_path.to_string_lossy(),
+                now,
+            );
+        }
+    }
+
+    fn on_cache_complete(&self, remote_id: &str, file_size: u64, local_path: &Path) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let active_remote = self
+            .current_track
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|t| t.remote_id.clone()));
+
+        let evicted = if let Ok(conn) = self.db.lock() {
+            let _ = upsert_cloud_cache_entry(
+                &conn,
+                remote_id,
+                "gdrive",
+                file_size,
+                file_size,
+                true,
+                &local_path.to_string_lossy(),
+                now,
+            );
+            let limit_bytes = get_setting(&conn, "gdrive_cache_limit_bytes")
+                .ok()
+                .flatten()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(DEFAULT_CLOUD_CACHE_LIMIT_BYTES);
+            let mut keep = vec![remote_id];
+            if let Some(ref active) = active_remote {
+                if active != remote_id {
+                    keep.push(active.as_str());
+                }
+            }
+            evict_cloud_cache_lru(&conn, limit_bytes, &keep).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        for path in evicted {
+            let _ = std::fs::remove_file(&path);
+            let p = Path::new(&path);
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                let _ = std::fs::remove_file(self.cache_dir.join(format!("{stem}.part")));
+                let _ = std::fs::remove_file(self.cache_dir.join(format!("{stem}.map")));
+            }
+        }
+        let _ = self.app_handle.emit("gdrive:cache-updated", ());
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -3954,10 +4830,12 @@ pub fn run() {
             let lyrics_dir = data_dir.join("lyrics");
             let skins_dir = data_dir.join("skins");
             let skins_cache_dir = data_dir.join("skins-cache");
+            let cloud_cache_dir = data_dir.join("cloud_cache");
             std::fs::create_dir_all(&cover_dir)?;
             std::fs::create_dir_all(&lyrics_dir)?;
             std::fs::create_dir_all(&skins_dir)?;
             std::fs::create_dir_all(&skins_cache_dir)?;
+            std::fs::create_dir_all(&cloud_cache_dir)?;
             let conn = open_database(&db_path).map_err(|e| e.to_string())?;
 
             let (initial_skins, _skin_warnings) = load_all_skins(&skins_dir, &skins_cache_dir);
@@ -3968,6 +4846,7 @@ pub fn run() {
             let initial_folders: Vec<String> = list_folders(&conn)
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|f| f.source_kind == "local")
                 .map(|f| f.path)
                 .collect();
 
@@ -3983,7 +4862,37 @@ pub fn run() {
                 .map(|s| ReplayGainMode::from_str(&s))
                 .unwrap_or(ReplayGainMode::Track);
 
-            let audio: Arc<dyn AudioBackend> = Arc::new(RustAudioEngine::new());
+            let offline_mode = read_bool_setting(&conn, "offline_mode", false);
+            let allowlists = {
+                let mut map = default_plugin_allowlists();
+                if let Ok(Some(raw)) = get_setting(&conn, "plugin_host_allowlists") {
+                    if let Ok(saved) = serde_json::from_str::<HashMap<String, Vec<String>>>(&raw) {
+                        for (k, v) in saved {
+                            map.insert(k, v);
+                        }
+                    }
+                }
+                map
+            };
+            let network_governor = Arc::new(NetworkGovernor::new(offline_mode, allowlists));
+            let db_arc = Arc::new(Mutex::new(conn));
+            let current_track = Arc::new(Mutex::new(restored_track.clone()));
+            let gdrive_refresh_lock = Arc::new(Mutex::new(()));
+            let gdrive_session_expired = Arc::new(AtomicBool::new(false));
+            let gdrive_cached_token = Arc::new(Mutex::new(None));
+            let cloud_resolver: Arc<dyn CloudMediaResolver> = Arc::new(DesktopCloudResolver {
+                db: Arc::clone(&db_arc),
+                cache_dir: cloud_cache_dir.clone(),
+                network_governor: Arc::clone(&network_governor),
+                refresh_lock: Arc::clone(&gdrive_refresh_lock),
+                session_expired: Arc::clone(&gdrive_session_expired),
+                app_handle: app.handle().clone(),
+                current_track: Arc::clone(&current_track),
+                cached_token: Arc::clone(&gdrive_cached_token),
+            });
+
+            let audio: Arc<dyn AudioBackend> =
+                Arc::new(RustAudioEngine::new_with_cloud(Some(Arc::clone(&cloud_resolver))));
             let _ = audio.set_volume(volume);
             let _ = audio.set_eq_enabled(eq_payload.enabled);
             let _ = audio.set_eq_bands(&eq_payload.gains_db);
@@ -4050,11 +4959,9 @@ pub fn run() {
                 );
             }
 
-            let db_arc = Arc::new(Mutex::new(conn));
             let queue_arc = Arc::new(Mutex::new(loaded_queue));
             let rg_mode_arc = Arc::new(Mutex::new(rg_mode));
             sync_next_gapless_uri(audio.as_ref(), &queue_arc, &rg_mode_arc);
-            let current_track = Arc::new(Mutex::new(restored_track));
             let restored_position_ms = Arc::new(AtomicU64::new(restored_pos));
             let explicit_stop = Arc::new(AtomicBool::new(false));
             let last_recorded_track_id = Arc::new(AtomicI64::new(-1));
@@ -4066,23 +4973,6 @@ pub fn run() {
             let cold_open_files: Vec<String> = std::env::args().skip(1).collect();
             let pending_open_files = Arc::new(Mutex::new(cold_open_files));
             let mb_rate_gate = Arc::new(tokio::sync::Mutex::new(None));
-            let offline_mode = {
-                let conn = db_arc.lock().map_err(|e| e.to_string())?;
-                read_bool_setting(&conn, "offline_mode", false)
-            };
-            let allowlists = {
-                let conn = db_arc.lock().map_err(|e| e.to_string())?;
-                let mut map = default_plugin_allowlists();
-                if let Ok(Some(raw)) = get_setting(&conn, "plugin_host_allowlists") {
-                    if let Ok(saved) = serde_json::from_str::<HashMap<String, Vec<String>>>(&raw) {
-                        for (k, v) in saved {
-                            map.insert(k, v);
-                        }
-                    }
-                }
-                map
-            };
-            let network_governor = Arc::new(NetworkGovernor::new(offline_mode, allowlists));
             let radio_session = Arc::new(Mutex::new(RadioSessionState::default()));
 
             let state = AppState {
@@ -4114,6 +5004,12 @@ pub fn run() {
                 mb_rate_gate,
                 network_governor: Arc::clone(&network_governor),
                 radio_session: Arc::clone(&radio_session),
+                gdrive_refresh_lock: Arc::clone(&gdrive_refresh_lock),
+                gdrive_session_expired: Arc::clone(&gdrive_session_expired),
+                gdrive_syncing: Arc::new(AtomicBool::new(false)),
+                gdrive_cached_token: Arc::clone(&gdrive_cached_token),
+                cloud_cache_dir,
+                cloud_resolver,
             };
             app.manage(state);
 
@@ -4301,6 +5197,7 @@ pub fn run() {
                 .spawn(move || {
                     let mut last_status = PlaybackStatus::Stopped;
                     let mut last_gapless_count = audio.gapless_transition_count();
+                    let mut last_cloud_buffering = false;
                     let mut ticks_since_persist = 0u32;
                     let mut ticks_since_taskbar = 0u32;
 
@@ -4371,6 +5268,12 @@ pub fn run() {
                             .map(|r| r.active_station.is_some())
                             .unwrap_or(false)
                             || live_snap.active;
+
+                        let cloud_buffering = !radio_active && audio.is_buffering();
+                        if cloud_buffering != last_cloud_buffering {
+                            last_cloud_buffering = cloud_buffering;
+                            let _ = playback_handle.emit("gdrive:buffering", cloud_buffering);
+                        }
 
                         if radio_active {
                             let mut emit_radio = false;
@@ -4636,6 +5539,7 @@ pub fn run() {
             cmd_list_playlists,
             cmd_create_playlist,
             cmd_rename_playlist,
+            cmd_set_playlist_cover,
             cmd_delete_playlist,
             cmd_get_playlist_detail,
             cmd_add_tracks_to_playlist,
@@ -4690,6 +5594,17 @@ pub fn run() {
             cmd_radio_toggle_favourite,
             cmd_radio_list_history,
             cmd_radio_clear_history,
+            cmd_gdrive_get_status,
+            cmd_gdrive_save_credentials,
+            cmd_gdrive_connect,
+            cmd_gdrive_disconnect,
+            cmd_gdrive_list_folders,
+            cmd_gdrive_add_folder,
+            cmd_gdrive_sync_now,
+            cmd_gdrive_set_cache_limit,
+            cmd_gdrive_pin_track,
+            cmd_gdrive_pin_album,
+            cmd_gdrive_clear_cache,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

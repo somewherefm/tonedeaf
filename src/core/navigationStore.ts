@@ -48,7 +48,7 @@ async function applySnapshot(snap: NavSnapshot, setRestoring: (v: boolean) => vo
   player.setActiveSection(snap.section);
 
   try {
-    if (snap.section === "albums") {
+    if (snap.section === "albums" || snap.section === "recent" || snap.section === "gdrive") {
       if (snap.albumId !== null) {
         await lib.openAlbum(snap.albumId);
       } else {

@@ -49,6 +49,7 @@ interface LibraryState {
 
   albumSort: AlbumSort;
   albums: AlbumSummary[];
+  recentAlbums: AlbumSummary[];
   selectedAlbum: AlbumDetail | null;
 
   artists: ArtistSummary[];
@@ -78,6 +79,8 @@ interface LibraryState {
   }) => Promise<void>;
   addFolderDialog: () => Promise<void>;
   removeFolder: (folderId: number) => Promise<void>;
+  reloadFolders: () => Promise<void>;
+  reloadLibraryViews: () => Promise<void>;
   startScan: () => Promise<void>;
 
   setAlbumSort: (sort: AlbumSort) => Promise<void>;
@@ -108,6 +111,8 @@ interface LibraryState {
   closePlaylist: () => void;
   createPlaylist: (name: string) => Promise<PlaylistSummary>;
   renamePlaylist: (playlistId: number, name: string) => Promise<void>;
+  pickPlaylistCover: (playlistId: number) => Promise<boolean>;
+  removePlaylistCover: (playlistId: number) => Promise<void>;
   deletePlaylist: (playlistId: number) => Promise<void>;
   addTrackToPlaylist: (playlistId: number, trackId: number) => Promise<void>;
   removePlaylistTrack: (playlistId: number, position: number) => Promise<void>;
@@ -154,6 +159,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   albumSort: "title",
   albums: [],
+  recentAlbums: [],
   selectedAlbum: null,
 
   artists: [],
@@ -297,6 +303,24 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     ]);
   },
 
+  reloadFolders: async () => {
+    const folders = await invoke<MusicFolder[]>("cmd_list_folders");
+    set({ folders });
+  },
+
+  reloadLibraryViews: async () => {
+    await Promise.all([
+      get().reloadFolders(),
+      get().loadAlbums(),
+      get().loadArtists(),
+      get().loadTracks(),
+      get().loadFavourites(),
+      get().loadHomeFeed(),
+      get().loadHistory(),
+      get().loadListeningStats(),
+    ]);
+  },
+
   startScan: async () => {
     const started = await invoke<boolean>("cmd_start_scan");
     if (started) {
@@ -310,12 +334,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   loadAlbums: async () => {
-    const albums = await invoke<AlbumSummary[]>("cmd_get_albums", {
-      offset: 0,
-      limit: 5000,
-      sort: get().albumSort,
-    });
-    set({ albums });
+    const sort = get().albumSort;
+    const [albums, recentAlbums] = await Promise.all([
+      invoke<AlbumSummary[]>("cmd_get_albums", {
+        offset: 0,
+        limit: 5000,
+        sort,
+      }),
+      sort === "recent"
+        ? Promise.resolve<AlbumSummary[] | null>(null)
+        : invoke<AlbumSummary[]>("cmd_get_albums", {
+            offset: 0,
+            limit: 5000,
+            sort: "recent",
+          }),
+    ]);
+    set({ albums, recentAlbums: recentAlbums ?? albums });
   },
 
   openAlbum: async (albumId) => {
@@ -456,6 +490,35 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   renamePlaylist: async (playlistId, name) => {
     await invoke("cmd_rename_playlist", { playlistId, name });
+    await get().loadPlaylists();
+    if (get().selectedPlaylist?.playlist.id === playlistId) {
+      await get().openPlaylist(playlistId);
+    }
+  },
+
+  pickPlaylistCover: async (playlistId) => {
+    const selected = await open({
+      multiple: false,
+      title: "Choose Playlist Cover Image",
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }],
+    });
+    if (!selected || Array.isArray(selected)) return false;
+    await invoke("cmd_set_playlist_cover", {
+      playlistId,
+      imagePath: selected,
+    });
+    await get().loadPlaylists();
+    if (get().selectedPlaylist?.playlist.id === playlistId) {
+      await get().openPlaylist(playlistId);
+    }
+    return true;
+  },
+
+  removePlaylistCover: async (playlistId) => {
+    await invoke("cmd_set_playlist_cover", {
+      playlistId,
+      imagePath: null,
+    });
     await get().loadPlaylists();
     if (get().selectedPlaylist?.playlist.id === playlistId) {
       await get().openPlaylist(playlistId);

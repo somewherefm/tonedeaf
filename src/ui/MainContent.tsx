@@ -21,6 +21,7 @@ export function MainContent() {
   const favourites = useLibraryStore((s) => s.favourites);
   const plugins = usePluginStore((s) => s.plugins);
   const radioEnabled = isPluginEnabledInList(plugins, "online-radio");
+  const gdriveEnabled = isPluginEnabledInList(plugins, "google-drive");
 
   if (searchQuery.trim().length > 0) {
     return <SearchView query={searchQuery.trim()} />;
@@ -31,8 +32,16 @@ export function MainContent() {
       return <HomeView />;
     case "stats":
       return <StatsView />;
+    case "recent":
+      return selectedAlbum ? <AlbumDetail /> : <AlbumGrid mode="recent" />;
     case "albums":
-      return selectedAlbum ? <AlbumDetail /> : <AlbumGrid />;
+      return selectedAlbum ? <AlbumDetail /> : <AlbumGrid mode="all" />;
+    case "gdrive":
+      return gdriveEnabled ? (
+        selectedAlbum ? <AlbumDetail /> : <AlbumGrid mode="gdrive" />
+      ) : (
+        <HomeView />
+      );
     case "artists":
       return <ArtistView />;
     case "tracks":

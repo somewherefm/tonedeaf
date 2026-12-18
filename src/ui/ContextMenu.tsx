@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useContextMenuStore } from "../core/contextMenuStore";
+import { useGdriveStore } from "../core/gdriveStore";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
 
@@ -18,6 +19,8 @@ export function ContextMenu() {
   const albums = useLibraryStore((s) => s.albums);
   const openTrackEditor = useLibraryStore((s) => s.openTrackEditor);
   const openAlbumEditor = useLibraryStore((s) => s.openAlbumEditor);
+  const pinTrack = useGdriveStore((s) => s.pinTrack);
+  const pinAlbum = useGdriveStore((s) => s.pinAlbum);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
   const playAlbum = usePlayerStore((s) => s.playAlbum);
@@ -228,16 +231,35 @@ export function ContextMenu() {
             </div>
           )}
 
-          <button
-            type="button"
-            className={itemClass}
-            onClick={() => {
-              openTrackEditor(target.track);
-              close();
-            }}
-          >
-            <span>Edit Metadata & Artwork...</span>
-          </button>
+          {target.track.source_kind === "gdrive" && (
+            <button
+              type="button"
+              className={itemClass}
+              onClick={() => {
+                void pinTrack(target.track.id, target.track.cache_state !== "pinned");
+                close();
+              }}
+            >
+              <span>
+                {target.track.cache_state === "pinned"
+                  ? "Unpin Offline Copy"
+                  : "Keep Offline"}
+              </span>
+            </button>
+          )}
+
+          {target.track.source_kind !== "gdrive" && (
+            <button
+              type="button"
+              className={itemClass}
+              onClick={() => {
+                openTrackEditor(target.track);
+                close();
+              }}
+            >
+              <span>Edit Metadata & Artwork...</span>
+            </button>
+          )}
 
           {(target.track.album_id !== null || target.track.artist_id !== null) && (
             <>
@@ -333,16 +355,36 @@ export function ContextMenu() {
             <span>Open Album</span>
           </button>
 
-          <button
-            type="button"
-            className={itemClass}
-            onClick={() => {
-              void openAlbumEditor(target.albumId);
-              close();
-            }}
-          >
-            <span>Edit Album Info & Artwork...</span>
-          </button>
+          {albums.find((a) => a.id === target.albumId)?.source_kind !== "local" && (
+            <button
+              type="button"
+              className={itemClass}
+              onClick={() => {
+                const targetAlbum = albums.find((a) => a.id === target.albumId);
+                void pinAlbum(target.albumId, !(targetAlbum?.is_pinned_offline ?? false));
+                close();
+              }}
+            >
+              <span>
+                {albums.find((a) => a.id === target.albumId)?.is_pinned_offline
+                  ? "Unpin Album Offline"
+                  : "Keep Album Offline"}
+              </span>
+            </button>
+          )}
+
+          {albums.find((a) => a.id === target.albumId)?.source_kind !== "gdrive" && (
+            <button
+              type="button"
+              className={itemClass}
+              onClick={() => {
+                void openAlbumEditor(target.albumId);
+                close();
+              }}
+            >
+              <span>Edit Album Info & Artwork...</span>
+            </button>
+          )}
         </>
       )}
     </div>

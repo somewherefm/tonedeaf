@@ -1,8 +1,10 @@
 import {
   BarChart3,
   Clock,
+  Cloud,
   Disc3,
   Heart,
+  History,
   Home,
   LayoutGrid,
   ListMusic,
@@ -26,10 +28,11 @@ const TOP_ITEMS: { id: LibrarySection; label: string; icon: typeof Home }[] = [
 ];
 
 const LIBRARY_ITEMS: { id: LibrarySection; label: string; icon: typeof Disc3 }[] = [
+  { id: "recent", label: "Recently Added", icon: Clock },
   { id: "albums", label: "Albums", icon: Disc3 },
   { id: "artists", label: "Artists", icon: Mic2 },
   { id: "tracks", label: "Songs", icon: Music },
-  { id: "history", label: "History", icon: Clock },
+  { id: "history", label: "History", icon: History },
 ];
 
 export function Sidebar() {
@@ -75,7 +78,7 @@ export function Sidebar() {
 
   const navigate = (section: LibrarySection) => {
     setSearchQuery("");
-    if (section === "albums") closeAlbum();
+    if (section === "albums" || section === "recent" || section === "gdrive") closeAlbum();
     if (section === "playlists") closePlaylist();
     setActiveSection(section);
   };
@@ -229,6 +232,7 @@ export function Sidebar() {
               {pluginSidebarItems.map((item) => {
                 const section = item.section as LibrarySection;
                 const active = activeSection === section && !hasSearch;
+                const PluginIcon = item.icon === "cloud" ? Cloud : Radio;
                 return (
                   <li key={item.id}>
                     <button
@@ -242,7 +246,7 @@ export function Sidebar() {
                         color: "var(--text-primary)",
                       }}
                     >
-                      <Radio className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                      <PluginIcon className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
                       <span className="truncate">{item.label}</span>
                     </button>
                   </li>

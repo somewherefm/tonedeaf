@@ -29,6 +29,8 @@ interface PlayerState {
 
   status: PlaybackStatus;
   isPlaying: boolean;
+  cloudBuffering: boolean;
+  playbackError: string | null;
   positionMs: number;
   durationMs: number;
   lastTickPerfMs: number;
@@ -70,6 +72,7 @@ interface PlayerState {
   toggleMiniAlwaysOnTop: () => void;
   toggleMiniLyrics: () => void;
 
+  clearPlaybackError: () => void;
   playTrack: (track: LibraryTrack) => Promise<void>;
   playTracks: (
     tracks: LibraryTrack[],
@@ -131,6 +134,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   status: "stopped",
   isPlaying: false,
+  cloudBuffering: false,
+  playbackError: null,
   positionMs: 0,
   durationMs: 0,
   lastTickPerfMs: performance.now(),
@@ -164,15 +169,19 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       playbackListenersAttached = true;
       await listen<PlaybackStatePayload>("playback:state", (event) => {
         const p = event.payload;
-        set({
+        set((state) => ({
           status: p.status,
           isPlaying: p.status === "playing",
+          cloudBuffering: p.status === "stopped" ? false : state.cloudBuffering,
           currentTrack: p.track,
           positionMs: p.position_ms,
           durationMs: p.duration_ms,
           volume: p.volume,
           lastTickPerfMs: performance.now(),
-        });
+        }));
+      });
+      await listen<boolean>("gdrive:buffering", (event) => {
+        set({ cloudBuffering: event.payload });
       });
       await listen<PlaybackPositionPayload>("playback:position", (event) => {
         const p = event.payload;
@@ -273,36 +282,56 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   toggleMiniAlwaysOnTop: () => set((s) => ({ miniAlwaysOnTop: !s.miniAlwaysOnTop })),
   toggleMiniLyrics: () => set((s) => ({ miniLyricsOpen: !s.miniLyricsOpen })),
 
+  clearPlaybackError: () => set({ playbackError: null }),
+
   playTrack: async (track) => {
-    const snap = await invoke<PlaybackStatePayload>("cmd_player_play_track", {
-      trackId: track.id,
-    });
-    set({
-      status: snap.status,
-      isPlaying: snap.status === "playing",
-      currentTrack: snap.track ?? track,
-      positionMs: snap.position_ms,
-      durationMs: snap.duration_ms > 0 ? snap.duration_ms : track.duration_ms,
-      lastTickPerfMs: performance.now(),
-    });
+    set({ playbackError: null });
+    try {
+      const snap = await invoke<PlaybackStatePayload>("cmd_player_play_track", {
+        trackId: track.id,
+      });
+      set({
+        status: snap.status,
+        isPlaying: snap.status === "playing",
+        currentTrack: snap.track ?? track,
+        positionMs: snap.position_ms,
+        durationMs: snap.duration_ms > 0 ? snap.duration_ms : track.duration_ms,
+        lastTickPerfMs: performance.now(),
+      });
+    } catch (err) {
+      const msg = String(err);
+      set({ playbackError: msg });
+      window.setTimeout(() => {
+        if (get().playbackError === msg) set({ playbackError: null });
+      }, 6000);
+    }
   },
 
   playTracks: async (tracks, startIndex, source, forceShuffle) => {
     if (tracks.length === 0) return;
-    const snap = await invoke<PlaybackStatePayload>("cmd_player_play_tracks", {
-      trackIds: tracks.map((t) => t.id),
-      startIndex,
-      source,
-      forceShuffle: forceShuffle ?? null,
-    });
-    set({
-      status: snap.status,
-      isPlaying: snap.status === "playing",
-      currentTrack: snap.track,
-      positionMs: snap.position_ms,
-      durationMs: snap.duration_ms,
-      lastTickPerfMs: performance.now(),
-    });
+    set({ playbackError: null });
+    try {
+      const snap = await invoke<PlaybackStatePayload>("cmd_player_play_tracks", {
+        trackIds: tracks.map((t) => t.id),
+        startIndex,
+        source,
+        forceShuffle: forceShuffle ?? null,
+      });
+      set({
+        status: snap.status,
+        isPlaying: snap.status === "playing",
+        currentTrack: snap.track,
+        positionMs: snap.position_ms,
+        durationMs: snap.duration_ms,
+        lastTickPerfMs: performance.now(),
+      });
+    } catch (err) {
+      const msg = String(err);
+      set({ playbackError: msg });
+      window.setTimeout(() => {
+        if (get().playbackError === msg) set({ playbackError: null });
+      }, 6000);
+    }
   },
 
   playAlbum: async (albumId, shuffle) => {

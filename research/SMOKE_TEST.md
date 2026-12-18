@@ -47,3 +47,11 @@ Run this checklist on the **Clean** skin before merging any milestone branch int
 - [x] Stopping radio offers `"Resume <album/title> at <mm:ss>"` in PlayerBar; clicking `Resume` restores the paused local track at its saved position.
 - [x] Radio plays appear in `Radio → History` and **do not** increment local `Statistics` play counts.
 - [x] Enabling `Settings → Network → Offline Mode` mid-stream stops radio cleanly, blocks MusicBrainz/LRCLIB/Radio requests, and records only `host`, `purpose`, `bytes`, and `status` in the **Network Activity Log** (never full URLs/tokens).
+
+## 8. Personal Google Drive Cloud Library
+- [ ] Enabling **Google Drive** in `Settings → Plugins` reveals the `Settings → Library → Google Drive (Personal Cloud)` card; disabling it hides cloud actions and blocks Drive network traffic.
+- [ ] Saving a Google Cloud Desktop OAuth Client ID (+ optional Client Secret in Windows Credential Manager) and clicking **Connect Google Drive** completes loopback PKCE sign-in and displays the connected account email.
+- [ ] **Browse Drive Folders** adds a Drive music folder, runs header-only `Range` tag/artwork probing + delta sync, and shadows duplicate tracks already present in local folders.
+- [ ] Playing a `gdrive://` track streams directly via 64 KB `Range` chunks with a `Buffering...` indicator, supports accurate seeking and gapless pre-warming, and promotes completed tracks into `cloud_cache`.
+- [ ] **Keep Offline** (track context menu or album header) downloads and pins tracks (`is_pinned = 1`) so they survive **Rolling Cloud Audio Cache** LRU eviction and play in **Offline Mode**, while unpinned/uncached Drive tracks show a clear error in **Offline Mode**.
+- [ ] **Clear Cache** removes unpinned cached files while preserving pinned copies unless **Clear All (incl. pinned)** is clicked.

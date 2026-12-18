@@ -91,22 +91,27 @@ export function TrackActionsMenu({
             Add to Queue
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              const found =
-                selectedAlbum?.tracks.find((t) => t.id === trackId) ??
-                selectedArtist?.tracks.find((t) => t.id === trackId) ??
-                selectedPlaylist?.tracks.find((t) => t.id === trackId) ??
-                tracks.find((t) => t.id === trackId);
-              if (found) openTrackEditor(found);
-              setOpen(false);
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--bg-surface-hover)]"
-          >
-            <Pencil className="h-3.5 w-3.5" />
-            Edit Metadata...
-          </button>
+          {(() => {
+            const resolved =
+              selectedAlbum?.tracks.find((t) => t.id === trackId) ??
+              selectedArtist?.tracks.find((t) => t.id === trackId) ??
+              selectedPlaylist?.tracks.find((t) => t.id === trackId) ??
+              tracks.find((t) => t.id === trackId);
+            if (!resolved || resolved.source_kind === "gdrive") return null;
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  openTrackEditor(resolved);
+                  setOpen(false);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--bg-surface-hover)]"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Edit Metadata...
+              </button>
+            );
+          })()}
 
           <div
             className="my-1 border-t pt-1"

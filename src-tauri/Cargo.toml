@@ -16,6 +16,7 @@ tauri = { version = "2", features = ["protocol-asset", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 notify = "8"
+open = "5"
 raw-window-handle = "0.6"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
 tokio.workspace = true

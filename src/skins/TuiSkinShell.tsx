@@ -18,6 +18,7 @@ import "./tui.css";
 
 const NAV_ITEMS: { id: LibrarySection; label: string; keyHint: string }[] = [
   { id: "home", label: "Home", keyHint: "1" },
+  { id: "recent", label: "Recently Added", keyHint: " " },
   { id: "albums", label: "Albums", keyHint: "2" },
   { id: "artists", label: "Artists", keyHint: "3" },
   { id: "tracks", label: "Songs", keyHint: "4" },
@@ -39,7 +40,7 @@ export function handleTuiKeyDown(e: KeyboardEvent): boolean {
 
   const jumpTo = (section: LibrarySection) => {
     player.setSearchQuery("");
-    if (section === "albums") lib.closeAlbum();
+    if (section === "albums" || section === "recent" || section === "gdrive") lib.closeAlbum();
     if (section === "playlists") lib.closePlaylist();
     player.setActiveSection(section);
   };
@@ -85,6 +86,11 @@ export function handleTuiKeyDown(e: KeyboardEvent): boolean {
   if (key === "7" && isPluginEnabledInList(usePluginStore.getState().plugins, "online-radio")) {
     e.preventDefault();
     jumpTo("radio");
+    return true;
+  }
+  if (key === "8" && isPluginEnabledInList(usePluginStore.getState().plugins, "google-drive")) {
+    e.preventDefault();
+    jumpTo("gdrive");
     return true;
   }
   if (key === ",") {
@@ -300,7 +306,7 @@ function TuiSidebar() {
 
   const navigate = (section: LibrarySection) => {
     setSearchQuery("");
-    if (section === "albums") closeAlbum();
+    if (section === "albums" || section === "recent" || section === "gdrive") closeAlbum();
     if (section === "playlists") closePlaylist();
     setActiveSection(section);
   };
@@ -623,6 +629,14 @@ function TuiAlbumTable() {
                 <td className="py-1.5 pr-2 font-bold">{selected ? ">" : " "}</td>
                 <td className="max-w-[260px] truncate py-1.5 pr-3 font-medium">
                   {al.title}
+                  {al.source_kind !== "local" && (
+                    <span
+                      className="ml-2 text-[10px]"
+                      style={{ color: al.is_pinned_offline ? "var(--accent)" : "var(--text-secondary)" }}
+                    >
+                      {al.is_pinned_offline ? "[pinned]" : "[cloud]"}
+                    </span>
+                  )}
                 </td>
                 <td
                   className="max-w-[200px] truncate py-1.5 pr-3"
@@ -790,10 +804,13 @@ function TuiPlayerBar() {
 
   const radioActive = useRadioStore((s) => s.active);
   const radioStreamState = useRadioStore((s) => s.streamState);
+  const cloudBuffering = usePlayerStore((s) => s.cloudBuffering);
   const radioStation = useRadioStore((s) => s.station);
   const radioStreamTitle = useRadioStore((s) => s.streamTitle);
   const radioError = useRadioStore((s) => s.error);
   const resumeSnapshot = useRadioStore((s) => s.resumeSnapshot);
+  const playbackError = usePlayerStore((s) => s.playbackError);
+  const clearPlaybackError = usePlayerStore((s) => s.clearPlaybackError);
   const stopRadio = useRadioStore((s) => s.stopRadio);
   const resumeLocalAfterRadio = useRadioStore((s) => s.resumeLocalAfterRadio);
   const dismissResumePrompt = useRadioStore((s) => s.dismissResumePrompt);
@@ -828,6 +845,8 @@ function TuiPlayerBar() {
       : radioStreamState === "error"
       ? "radio :: error"
       : "radio :: live"
+    : cloudBuffering
+    ? "cloud :: buffering"
     : status === "playing"
     ? "playing"
     : status === "paused"
@@ -1101,6 +1120,23 @@ function TuiPlayerBar() {
           )}
         </div>
       </div>
+
+      {playbackError && (
+        <div
+          className="mb-1 flex items-center justify-between gap-2 border-t pt-1 text-[11px] text-amber-300"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <span className="truncate">error: {playbackError}</span>
+          <button
+            type="button"
+            onClick={clearPlaybackError}
+            className="shrink-0"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            [×]
+          </button>
+        </div>
+      )}
 
       {!radioActive && resumeSnapshot && (
         <div className="mb-1 flex items-center justify-between gap-2 border-t pt-1 text-[11px]" style={{ borderColor: "var(--border-subtle)" }}>
@@ -1456,14 +1492,21 @@ export function TuiDesktopShell() {
 
   const paneTitle = (() => {
     if (searchQuery.trim().length > 0) return `search :: "${searchQuery.trim()}"`;
-    if (activeSection === "albums" && selectedAlbum) {
+    if (
+      (activeSection === "albums" || activeSection === "recent" || activeSection === "gdrive") &&
+      selectedAlbum
+    ) {
       return `album :: ${selectedAlbum.album.title}`;
     }
     switch (activeSection) {
       case "home":
         return "home";
+      case "recent":
+        return `recently added (${albums.length})`;
       case "albums":
         return `albums (${albums.length})`;
+      case "gdrive":
+        return "google drive";
       case "artists":
         return "artists";
       case "tracks":

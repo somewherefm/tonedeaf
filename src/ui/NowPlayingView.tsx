@@ -407,14 +407,16 @@ export function NowPlayingView() {
                     }}
                   />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => openTrackEditor(syncedTrack)}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white/85 backdrop-blur-md transition-colors hover:bg-white/20 hover:text-white"
-                  title="Edit Track Metadata"
-                >
-                  <MoreHorizontal className="h-4 w-4" />
-                </button>
+                {syncedTrack.source_kind !== "gdrive" && (
+                  <button
+                    type="button"
+                    onClick={() => openTrackEditor(syncedTrack)}
+                    className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white/85 backdrop-blur-md transition-colors hover:bg-white/20 hover:text-white"
+                    title="Edit Track Metadata"
+                  >
+                    <MoreHorizontal className="h-4 w-4" />
+                  </button>
+                )}
               </div>
             )}
           </div>

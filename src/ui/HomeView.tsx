@@ -3,7 +3,7 @@ import { useContextMenuStore } from "../core/contextMenuStore";
 import { formatDurationMs } from "../core/format";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
-import type { AlbumSummary, LibraryTrack } from "../core/types";
+import type { AlbumSummary, LibrarySection, LibraryTrack } from "../core/types";
 import { CoverArt } from "./CoverArt";
 import { PlayingIndicator } from "./PlayingIndicator";
 
@@ -29,7 +29,11 @@ export function HomeView() {
     setActiveSection("albums");
   };
 
-  const renderAlbumShelf = (title: string, albums: AlbumSummary[]) => {
+  const renderAlbumShelf = (
+    title: string,
+    albums: AlbumSummary[],
+    seeAllSection: LibrarySection = "albums"
+  ) => {
     if (albums.length === 0) return null;
     return (
       <section className="space-y-3.5">
@@ -37,7 +41,7 @@ export function HomeView() {
           <h2 className="text-lg font-bold tracking-tight">{title}</h2>
           <button
             type="button"
-            onClick={() => setActiveSection("albums")}
+            onClick={() => setActiveSection(seeAllSection)}
             className="text-xs font-medium transition-opacity hover:opacity-75"
             style={{ color: "var(--accent)" }}
           >
@@ -216,7 +220,8 @@ export function HomeView() {
 
             {renderAlbumShelf(
               "Recently Added",
-              homeFeed?.recently_added_albums ?? []
+              homeFeed?.recently_added_albums ?? [],
+              "recent"
             )}
 
             {renderAlbumShelf(

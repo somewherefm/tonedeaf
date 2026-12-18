@@ -77,3 +77,18 @@
 - **cassette-tape-player** — https://github.com/AvYour/cassette-tape-player (Flutter/Android; custom-painted spinning reels, rotary volume knob, frosted transport keys, stereo VU meters, mechanical tape SFX)
 - **velvetune** — https://github.com/WarmSpark/velvetune (Native Android open-source retro cassette player)
 - **seni-pocketman** — https://github.com/syrene8655-cloud/seni-pocketman (Web/JS; retro Walkman/cassette skin supporting local files)
+
+---
+
+## Showcase Skins & Feature Inspirations
+
+- **Auraloom (Spicetify)** — https://github.com/furkantecir/Auraloom (https://www.reddit.com/r/spicetify/comments/1ymdsqh/showcase_auraloom_three_distinct_spotify/)
+  - *Takeaways:* Three hot-swappable structural skins in one project: **Neumorphic** (soft tactile mint/white cards & floating album carousel), **Vinyl** (diagonal dark/cream split with spinning record + tonearm & bottom waveform scrubber), and **Cupid** (retro pink 16-bit desktop window with illustrated bedroom turntable).
+- **Mixtape — Clips / Cut Feature** — https://github.com/Lorine-ui/Mixtape (https://www.reddit.com/r/windowsapps/comments/1y5ufj8/i_made_a_free_music_player_where_you_can_cut_out/)
+  - *Takeaways:* Non-destructive waveform segment editor with **Keep** (play only selected range) and **Cut** (skip selected range during playback), **Preview**, and a dedicated **Clips** tab — zero modification to original audio files.
+- **CDPlayer** — https://github.com/Kizarov3/CDPlayer (https://www.reddit.com/r/SideProject/comments/1xh0of1/i_made_a_music_player_that_feels_like_a_real_cd/)
+  - *Takeaways:* Spine-out **CD Shelf** view (wooden shelves, A–Z dividers, shrink-wrapped unplayed albums, jewel-case overlay), spinning printed CD with **flip-to-data-side** (concentric track rings + laser indicator), 4 player looks (*Hi-Fi deck*, *Album sleeve*, *Lyrics*, *Word-by-word Karaoke*), and an album-colored bar visualizer.
+- **Nextamp (Modern Winamp Skin)** — https://www.reddit.com/r/winamp/comments/1x1hz14/created_a_modern_music_player_with_winamp_skin/
+  - *Takeaways:* Faithful pixel-crisp Winamp Classic aesthetic adapted to a modern library: LED clock, live spectrum analyzer, scrolling marquee, collapsible 10-band graphic EQ deck, and green-on-black tabbed Library/Queue/Dir/FM Radio/Podcasts UI.
+- **Mochy — Transition Editor / AutoMix** — https://www.reddit.com/r/Mochy/comments/1yjr1k4/so_why_is_nobody_talking_about_this_insane_feature/
+  - *Takeaways:* Visual DJ transition editor between consecutive tracks: overlapping waveforms, BPM display & Beat-Match toggle, synced lyrics at the splice point, draggable **Mix** & **HPF (High-Pass Filter)** automation curves, presets, preview, and per-playlist transition saving.

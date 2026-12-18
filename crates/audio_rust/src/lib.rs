@@ -1,9 +1,13 @@
 mod decoder;
 mod dsp;
+pub mod gdrive_stream;
 pub mod loudness;
 pub mod stream;
 pub mod wsola;
 
+pub use gdrive_stream::{
+    download_cloud_track_complete, CloudMediaResolver, CloudStreamSpec, CLOUD_BLOCK_SIZE,
+};
 pub use loudness::analyze_track_loudness;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -84,6 +88,8 @@ struct SharedAudioState {
     live_error: Mutex<Option<String>>,
     live_host: Mutex<Option<String>>,
     live_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    cloud_buffering: Arc<AtomicBool>,
+    cloud_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl SharedAudioState {
@@ -93,6 +99,26 @@ impl SharedAudioState {
                 flag.store(true, Ordering::Release);
             }
         }
+    }
+
+    fn cancel_cloud_reader(&self) {
+        self.cloud_buffering.store(false, Ordering::Release);
+        if let Ok(mut guard) = self.cloud_cancel.lock() {
+            if let Some(flag) = guard.take() {
+                flag.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    fn next_cloud_cancel(&self) -> Arc<AtomicBool> {
+        let next = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.cloud_cancel.lock() {
+            if let Some(prev) = guard.take() {
+                prev.store(true, Ordering::Release);
+            }
+            *guard = Some(Arc::clone(&next));
+        }
+        next
     }
 
     fn reset_live_meta(&self) {
@@ -190,6 +216,10 @@ impl Default for RustAudioEngine {
 
 impl RustAudioEngine {
     pub fn new() -> Self {
+        Self::new_with_cloud(None)
+    }
+
+    pub fn new_with_cloud(cloud_resolver: Option<Arc<dyn CloudMediaResolver>>) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(SharedAudioState {
             status: AtomicU8::new(0),
@@ -221,12 +251,14 @@ impl RustAudioEngine {
             live_error: Mutex::new(None),
             live_host: Mutex::new(None),
             live_cancel: Mutex::new(None),
+            cloud_buffering: Arc::new(AtomicBool::new(false)),
+            cloud_cancel: Mutex::new(None),
         });
 
         let shared_clone = Arc::clone(&shared);
         let handle = thread::Builder::new()
             .name("tonedeaf-audio-decode".into())
-            .spawn(move || decode_worker(rx, shared_clone))
+            .spawn(move || decode_worker(rx, shared_clone, cloud_resolver))
             .expect("failed to spawn audio decode thread");
 
         Self {
@@ -244,6 +276,8 @@ impl RustAudioEngine {
 
 impl Drop for RustAudioEngine {
     fn drop(&mut self) {
+        self.shared.cancel_live_reader();
+        self.shared.cancel_cloud_reader();
         let _ = self.tx.send(EngineCommand::Shutdown);
         if let Some(h) = self.worker_handle.take() {
             let _ = h.join();
@@ -254,6 +288,7 @@ impl Drop for RustAudioEngine {
 impl AudioBackend for RustAudioEngine {
     fn play_uri(&self, uri: &str) -> Result<(), CoreError> {
         self.shared.cancel_live_reader();
+        self.shared.cancel_cloud_reader();
         self.shared.reset_live_meta();
         let gen_id = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let seq = self.shared.next_track_seq.fetch_add(1, Ordering::AcqRel) + 1;
@@ -274,6 +309,7 @@ impl AudioBackend for RustAudioEngine {
 
     fn play_live_stream(&self, url: &str, user_agent: &str) -> Result<(), CoreError> {
         self.shared.cancel_live_reader();
+        self.shared.cancel_cloud_reader();
         self.shared.reset_live_meta();
         let gen_id = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let seq = self.shared.next_track_seq.fetch_add(1, Ordering::AcqRel) + 1;
@@ -340,6 +376,7 @@ impl AudioBackend for RustAudioEngine {
     }
 
     fn pause(&self) -> Result<(), CoreError> {
+        self.shared.cloud_buffering.store(false, Ordering::Release);
         if self.shared.status_enum() == PlaybackStatus::Playing {
             self.shared.set_status(PlaybackStatus::Paused);
             let _ = self.tx.send(EngineCommand::Pause);
@@ -357,6 +394,7 @@ impl AudioBackend for RustAudioEngine {
 
     fn stop(&self) -> Result<(), CoreError> {
         self.shared.cancel_live_reader();
+        self.shared.cancel_cloud_reader();
         self.shared.reset_live_meta();
         let gen_id = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.shared.set_status(PlaybackStatus::Stopped);
@@ -492,6 +530,10 @@ impl AudioBackend for RustAudioEngine {
 
     fn gapless_transition_count(&self) -> u64 {
         self.shared.gapless_transitions.load(Ordering::Acquire)
+    }
+
+    fn is_buffering(&self) -> bool {
+        self.shared.cloud_buffering.load(Ordering::Acquire)
     }
 
     fn state(&self) -> PlaybackStateSnapshot {
@@ -939,7 +981,11 @@ fn open_live_decoder(
     Ok((dec, res))
 }
 
-fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
+fn decode_worker(
+    rx: Receiver<EngineCommand>,
+    shared: Arc<SharedAudioState>,
+    cloud_resolver: Option<Arc<dyn CloudMediaResolver>>,
+) {
     let mut selected_device: Option<String> = None;
     let mut output: Option<OutputPipeline> = None;
     let mut decoder: Option<OpenedDecoder> = None;
@@ -952,6 +998,8 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
     let mut crossfade_next: Option<CrossfadeState> = None;
     let mut decoded_source_frames_a: u64 = 0;
     let mut queued_next_uri: Option<String> = None;
+    let mut prewarmed_next_uri: Option<String> = None;
+    let mut prewarm_cancel: Option<Arc<AtomicBool>> = None;
     let mut active_gen = shared.generation.load(Ordering::Acquire);
     let mut decode_seq = shared.playing_track_seq.load(Ordering::Acquire);
 
@@ -989,6 +1037,12 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                     wsola.set_speed(speed);
                 }
                 EngineCommand::QueueNext { uri } => {
+                    if queued_next_uri != uri {
+                        if let Some(cancel) = prewarm_cancel.take() {
+                            cancel.store(true, Ordering::Release);
+                        }
+                        prewarmed_next_uri = None;
+                    }
                     queued_next_uri = uri;
                 }
                 EngineCommand::Stop { gen_id } => {
@@ -1000,6 +1054,11 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                     decoded_source_frames_a = 0;
                     wsola.reset();
                     queued_next_uri = None;
+                    if let Some(cancel) = prewarm_cancel.take() {
+                        cancel.store(true, Ordering::Release);
+                    }
+                    prewarmed_next_uri = None;
+                    shared.cancel_cloud_reader();
                     ready_frames.clear();
                     pending_idx = 0;
                 }
@@ -1025,6 +1084,7 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                     live_stream_cfg = None;
                     crossfade_next = None;
                     decoded_source_frames_a = 0;
+                    prewarmed_next_uri = None;
                     wsola.set_speed(f32::from_bits(
                         shared.playback_speed_bits.load(Ordering::Acquire),
                     ));
@@ -1043,7 +1103,21 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
                         }
                     }
 
-                    match OpenedDecoder::open(&uri) {
+                    if uri.starts_with("gdrive://") {
+                        shared.cloud_buffering.store(true, Ordering::Release);
+                    }
+                    drop(decoder.take());
+                    drop(resampler.take());
+                    let cloud_cancel = shared.next_cloud_cancel();
+                    let open_res = OpenedDecoder::open_with_resolver(
+                        &uri,
+                        cloud_resolver.as_ref(),
+                        Arc::clone(&shared.cloud_buffering),
+                        cloud_cancel,
+                    );
+                    shared.cloud_buffering.store(false, Ordering::Release);
+
+                    match open_res {
                         Ok(dec) => {
                             shared.clear_and_set_track_meta(seq, uri, dec.duration_ms);
                             let out_sr = output.as_ref().map(|o| o.sample_rate).unwrap_or(48_000);
@@ -1212,6 +1286,40 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
         wsola_out.clear();
 
         // Check if equal-power crossfade should start now
+        if live_stream_cfg.is_none() {
+            if let (Some(next_uri), Some(resolver)) =
+                (queued_next_uri.as_ref(), cloud_resolver.as_ref())
+            {
+                if next_uri.starts_with("gdrive://")
+                    && dec.duration_ms > 0
+                    && prewarmed_next_uri.as_deref() != Some(next_uri.as_str())
+                {
+                    let decoded_ms_a =
+                        (decoded_source_frames_a * 1000) / dec.sample_rate.max(1) as u64;
+                    if dec.duration_ms.saturating_sub(decoded_ms_a) <= 20_000 {
+                        prewarmed_next_uri = Some(next_uri.clone());
+                        if let Some(prev) = prewarm_cancel.take() {
+                            prev.store(true, Ordering::Release);
+                        }
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        prewarm_cancel = Some(Arc::clone(&cancel));
+                        let cancel_bg = Arc::clone(&cancel);
+                        let resolver_bg = Arc::clone(resolver);
+                        let uri_bg = next_uri.clone();
+                        let _ = thread::Builder::new()
+                            .name("tonedeaf-cloud-prewarm".to_string())
+                            .spawn(move || {
+                                if let Err(e) =
+                                    gdrive_stream::prewarm_cloud_head(&resolver_bg, &uri_bg, cancel_bg)
+                                {
+                                    eprintln!("Cloud prewarm error for {uri_bg}: {e}");
+                                }
+                            });
+                    }
+                }
+            }
+        }
+
         let cf_ms = shared.crossfade_ms.load(Ordering::Acquire);
         if live_stream_cfg.is_none()
             && cf_ms > 0
@@ -1222,7 +1330,13 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
             let decoded_ms_a = (decoded_source_frames_a * 1000) / dec.sample_rate.max(1) as u64;
             if dec.duration_ms.saturating_sub(decoded_ms_a) <= cf_ms as u64 {
                 if let Some(next_uri) = queued_next_uri.take() {
-                    if let Ok(next_dec) = OpenedDecoder::open(&next_uri) {
+                    let next_cancel = shared.next_cloud_cancel();
+                    if let Ok(next_dec) = OpenedDecoder::open_with_resolver(
+                        &next_uri,
+                        cloud_resolver.as_ref(),
+                        Arc::clone(&shared.cloud_buffering),
+                        next_cancel,
+                    ) {
                         let next_seq = shared.next_track_seq.fetch_add(1, Ordering::AcqRel) + 1;
                         shared.push_track_meta(next_seq, next_uri, next_dec.duration_ms);
                         let next_resampler = if next_dec.sample_rate != out_pipe.sample_rate {
@@ -1436,7 +1550,13 @@ fn decode_worker(rx: Receiver<EngineCommand>, shared: Arc<SharedAudioState>) {
 
                 // Attempt sample-accurate gapless handoff into queued_next_uri
                 if let Some(next_uri) = queued_next_uri.take() {
-                    match OpenedDecoder::open(&next_uri) {
+                    let next_cancel = shared.next_cloud_cancel();
+                    match OpenedDecoder::open_with_resolver(
+                        &next_uri,
+                        cloud_resolver.as_ref(),
+                        Arc::clone(&shared.cloud_buffering),
+                        next_cancel,
+                    ) {
                         Ok(next_dec) => {
                             let next_seq =
                                 shared.next_track_seq.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1618,6 +1738,8 @@ mod tests {
             live_error: Mutex::new(None),
             live_host: Mutex::new(None),
             live_cancel: Mutex::new(None),
+            cloud_buffering: Arc::new(AtomicBool::new(false)),
+            cloud_cancel: Mutex::new(None),
         });
 
         let (mut prod, mut cons) = rtrb::RingBuffer::<StereoFrame>::new(32);

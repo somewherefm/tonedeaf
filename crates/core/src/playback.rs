@@ -544,6 +544,9 @@ mod tests {
             replaygain_track_peak: None,
             replaygain_album_db: None,
             replaygain_album_peak: None,
+            source_kind: "local".into(),
+            remote_id: None,
+            cache_state: "local".into(),
         }
     }
 

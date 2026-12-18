@@ -15,12 +15,13 @@ import {
 import { useState } from "react";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
-import { usePluginStore } from "../core/pluginStore";
+import { isPluginEnabledInList, usePluginStore } from "../core/pluginStore";
 import { useSkinStore } from "../core/skinStore";
 import { useThemeStore } from "../core/themeStore";
 import type { GridDensity, ReplayGainMode, ThemeMode, ThemePalette } from "../core/types";
 import { CustomSelect, Slider } from "./CustomControls";
 import { EqualizerPanel } from "./EqualizerPanel";
+import { GdriveSettingsCard } from "./GdriveSettingsCard";
 
 type SettingsCategory =
   | "library"
@@ -262,25 +263,27 @@ export function SettingsView() {
                   </div>
                 </div>
 
-                {folders.length === 0 ? (
+                {folders.filter((f) => f.source_kind === "local").length === 0 ? (
                   <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                    No folders configured yet. Add a folder to index your local music.
+                    No local folders configured yet. Add a folder to index your local music.
                   </p>
                 ) : (
                   <ul className="divide-y" style={{ borderColor: "var(--border-subtle)" }}>
-                    {folders.map((folder) => (
-                      <li key={folder.id} className="flex items-center justify-between py-2.5 text-xs">
-                        <span className="truncate font-mono opacity-90">{folder.path}</span>
-                        <button
-                          type="button"
-                          onClick={() => void removeFolder(folder.id)}
-                          className="ml-3 rounded p-1 opacity-60 hover:opacity-100"
-                          title="Remove Folder"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </li>
-                    ))}
+                    {folders
+                      .filter((f) => f.source_kind === "local")
+                      .map((folder) => (
+                        <li key={folder.id} className="flex items-center justify-between py-2.5 text-xs">
+                          <span className="truncate font-mono opacity-90">{folder.path}</span>
+                          <button
+                            type="button"
+                            onClick={() => void removeFolder(folder.id)}
+                            className="ml-3 rounded p-1 opacity-60 hover:opacity-100"
+                            title="Remove Folder"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </li>
+                      ))}
                   </ul>
                 )}
 
@@ -430,6 +433,8 @@ export function SettingsView() {
                   </div>
                 )}
               </section>
+
+              {isPluginEnabledInList(plugins, "google-drive") && <GdriveSettingsCard />}
             </>
           )}
 
@@ -632,6 +637,7 @@ export function SettingsView() {
                   />
                 </div>
               </section>
+
             </>
           )}
 
@@ -653,6 +659,7 @@ export function SettingsView() {
               >
                 <EqualizerPanel />
               </section>
+
             </>
           )}
 
@@ -958,6 +965,7 @@ export function SettingsView() {
                   />
                 </div>
               </section>
+
             </>
           )}
 
@@ -1020,6 +1028,7 @@ export function SettingsView() {
                   </div>
                 ))}
               </section>
+
             </>
           )}
 
@@ -1194,6 +1203,7 @@ export function SettingsView() {
                   </div>
                 )}
               </section>
+
             </>
           )}
 
@@ -1271,6 +1281,7 @@ export function SettingsView() {
                   ))}
                 </div>
               </section>
+
             </>
           )}
         </div>
