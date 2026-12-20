@@ -163,8 +163,8 @@ export function TrackActionsMenu({
               />
               <button
                 type="submit"
-                className="rounded p-1 text-white"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="rounded p-1"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
                 title="Create & Add"
               >
                 <Plus className="h-3 w-3" />

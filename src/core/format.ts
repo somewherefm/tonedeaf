@@ -17,3 +17,16 @@ export function formatAlbumRuntime(ms: number): string {
   const mins = totalMinutes % 60;
   return `${hours} hr ${mins} min`;
 }
+
+export function formatBytes(bytes: number, opts?: { decimals?: boolean }): string {
+  if (bytes <= 0) return "0 KB";
+  if (bytes < 1024 * 1024) {
+    return opts?.decimals
+      ? `${Math.max(0.1, bytes / 1024).toFixed(1)} KB`
+      : `${(bytes / 1024).toFixed(0)} KB`;
+  }
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(opts?.decimals ? 2 : 1)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}

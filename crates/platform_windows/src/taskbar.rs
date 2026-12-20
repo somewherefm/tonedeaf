@@ -34,14 +34,9 @@ enum TaskbarCmd {
 }
 
 /// Windows taskbar thumbnail buttons (Prev / Play-Pause / Next) and taskbar progress bar.
+#[derive(Default)]
 pub struct WindowsTaskbarBridge {
     tx: Option<Sender<TaskbarCmd>>,
-}
-
-impl Default for WindowsTaskbarBridge {
-    fn default() -> Self {
-        Self { tx: None }
-    }
 }
 
 struct SubclassContext {

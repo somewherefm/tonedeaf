@@ -36,6 +36,9 @@ export function AlbumDetail() {
   if (!detail) return null;
 
   const { album, tracks } = detail;
+  const isPinningThisAlbum = Boolean(
+    pinProgress?.active && pinProgress.album_id === album.id
+  );
   const discNumbers = Array.from(new Set(tracks.map((t) => t.disc_number ?? 1))).sort(
     (a, b) => a - b
   );
@@ -86,8 +89,8 @@ export function AlbumDetail() {
               type="button"
               disabled={tracks.length === 0}
               onClick={() => void playTracks(tracks, 0, album.title, false)}
-              className="inline-flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="inline-flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-40"
+              style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
             >
               <Play className="h-4 w-4 fill-current" />
               Play
@@ -108,7 +111,7 @@ export function AlbumDetail() {
             {album.source_kind !== "local" && (
               <button
                 type="button"
-                disabled={Boolean(pinProgress?.active)}
+                disabled={isPinningThisAlbum}
                 onClick={() => void pinAlbum(album.id, !album.is_pinned_offline)}
                 className="inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors hover:bg-[var(--bg-surface-hover)] disabled:opacity-60"
                 style={{
@@ -119,7 +122,7 @@ export function AlbumDetail() {
                   color: album.is_pinned_offline ? "var(--accent)" : undefined,
                 }}
               >
-                {pinProgress?.active ? (
+                {isPinningThisAlbum && pinProgress ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
                     <span>
@@ -192,9 +195,18 @@ export function AlbumDetail() {
                   return (
                     <div
                       key={track.id}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => void playTracks(tracks, Math.max(0, globalIdx), album.title)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void playTracks(tracks, Math.max(0, globalIdx), album.title);
+                        }
+                      }}
                       onContextMenu={(e) => openTrackMenu(e, track)}
-                      className="group flex cursor-pointer items-center gap-4 rounded-lg px-3 py-2.5 transition-colors hover:bg-[var(--bg-surface-hover)]"
+                      className="group flex cursor-pointer items-center gap-4 rounded-lg px-3 py-2.5 transition-colors hover:bg-[var(--bg-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px]"
                       style={{
                         backgroundColor: isCurrent
                           ? "var(--accent-soft)"
@@ -234,7 +246,7 @@ export function AlbumDetail() {
                             <CheckCircle2 className="h-3.5 w-3.5" />
                           </span>
                         ) : track.cache_state === "cached" ? (
-                          <span title="Cached locally" className="text-emerald-400 opacity-85">
+                          <span title="Cached locally" style={{ color: "var(--status-success)" }}>
                             <HardDrive className="h-3.5 w-3.5" />
                           </span>
                         ) : (
@@ -265,6 +277,8 @@ export function AlbumDetail() {
                             : "opacity-0 group-hover:opacity-75 hover:!opacity-100"
                         }`}
                         title="Toggle Favourite"
+                        aria-label={track.is_favourite ? `Remove ${track.title} from favourites` : `Add ${track.title} to favourites`}
+                        aria-pressed={track.is_favourite}
                       >
                         <Heart
                           className="h-4 w-4"

@@ -112,7 +112,16 @@ export function TrackTable({ title, tracks, emptyMessage }: TrackTableProps) {
                 return (
                   <div
                     key={vRow.key}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => void playTracks(tracks, vRow.index, title)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void playTracks(tracks, vRow.index, title);
+                      }
+                    }}
                     onContextMenu={(e) => openTrackMenu(e, track)}
                     style={{
                       position: "absolute",
@@ -127,7 +136,7 @@ export function TrackTable({ title, tracks, emptyMessage }: TrackTableProps) {
                         ? "color-mix(in srgb, var(--bg-surface) 55%, transparent)"
                         : undefined,
                     }}
-                    className="group flex cursor-pointer items-center gap-3 rounded-lg px-2 transition-colors hover:bg-[var(--bg-surface-hover)]"
+                    className="group flex cursor-pointer items-center gap-3 rounded-lg px-2 transition-colors hover:bg-[var(--bg-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px]"
                   >
                     <div className="relative h-9 w-9 shrink-0 overflow-hidden rounded">
                       <CoverArt hash={track.cover_hash} alt={track.album} size={300} />
@@ -163,7 +172,7 @@ export function TrackTable({ title, tracks, emptyMessage }: TrackTableProps) {
                           <CheckCircle2 className="h-3.5 w-3.5" />
                         </span>
                       ) : track.cache_state === "cached" ? (
-                        <span title="Cached locally" className="text-emerald-400 opacity-85">
+                        <span title="Cached locally" style={{ color: "var(--status-success)" }}>
                           <HardDrive className="h-3.5 w-3.5" />
                         </span>
                       ) : (

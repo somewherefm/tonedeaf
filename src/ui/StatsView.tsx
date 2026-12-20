@@ -125,8 +125,8 @@ export function StatsView() {
               <button
                 type="button"
                 onClick={() => void playTracks(tracks, 0, "Library Shuffle", true)}
-                className="flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-white shadow-sm transition-transform active:scale-95"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold shadow-sm transition-transform active:scale-95"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
               >
                 <Shuffle className="h-3.5 w-3.5" />
                 Shuffle All

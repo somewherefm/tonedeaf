@@ -3147,6 +3147,8 @@ struct GdrivePinProgressPayload {
     completed: usize,
     total: usize,
     label: String,
+    album_id: Option<i64>,
+    track_id: Option<i64>,
 }
 
 fn remove_cache_files(cache_dir: &Path, paths: Vec<String>) {
@@ -3229,7 +3231,7 @@ async fn cmd_gdrive_pin_track(
     track_id: i64,
     pinned: bool,
 ) -> Result<GdriveStatus, String> {
-    let (remote_id, title) = {
+    let (remote_id, title, album_id) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let track = get_track_by_id(&conn, track_id)
             .map_err(|e| e.to_string())?
@@ -3243,7 +3245,7 @@ async fn cmd_gdrive_pin_track(
         if pinned && !is_plugin_enabled(&conn, GOOGLE_DRIVE_PLUGIN_ID) {
             return Err("Google Drive plugin is disabled in Settings -> Plugins.".into());
         }
-        (remote_id, track.title)
+        (remote_id, track.title, track.album_id)
     };
 
     if pinned {
@@ -3254,6 +3256,8 @@ async fn cmd_gdrive_pin_track(
                 completed: 0,
                 total: 1,
                 label: title,
+                album_id: Some(album_id),
+                track_id: Some(track_id),
             },
         );
         let resolver = Arc::clone(&state.cloud_resolver);
@@ -3271,6 +3275,8 @@ async fn cmd_gdrive_pin_track(
                 completed: 1,
                 total: 1,
                 label: String::new(),
+                album_id: Some(album_id),
+                track_id: Some(track_id),
             },
         );
         dl_res.map_err(|e| e.to_string())?;
@@ -3337,6 +3343,8 @@ async fn cmd_gdrive_pin_album(
                         completed: idx,
                         total,
                         label: title,
+                        album_id: Some(album_id),
+                        track_id: None,
                     },
                 );
                 let uri = format!("gdrive://{remote_id}");
@@ -3356,6 +3364,8 @@ async fn cmd_gdrive_pin_album(
                 completed: total,
                 total,
                 label: String::new(),
+                album_id: Some(album_id),
+                track_id: None,
             },
         );
         dl_res?;
@@ -4913,7 +4923,7 @@ pub fn run() {
                     if let Ok(handle) = win.window_handle() {
                         match handle.as_raw() {
                             RawWindowHandle::Win32(h) => {
-                                let hwnd_val = h.hwnd.get() as isize;
+                                let hwnd_val = h.hwnd.get();
                                 let tx1 = smtc_tx.clone();
                                 let smtc_bridge = Arc::new(WindowsSmtcBridge::attach(
                                     hwnd_val,

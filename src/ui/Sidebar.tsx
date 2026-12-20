@@ -107,21 +107,21 @@ export function Sidebar() {
   return (
     <aside
       data-slot="sidebar"
-      className="flex h-full w-60 shrink-0 flex-col border-r px-3 pt-2 pb-3 select-none"
+      className="flex h-full w-16 md:w-60 shrink-0 flex-col border-r px-2 md:px-3 pt-2 pb-3 select-none transition-[width] duration-150"
       style={{
         backgroundColor: "var(--bg-sidebar)",
         borderColor: "var(--border-subtle)",
       }}
     >
       {/* Top Brand Header */}
-      <div className="mb-3 flex items-center gap-2 px-2">
+      <div className="mb-3 flex items-center justify-center md:justify-start gap-2 px-1 md:px-2">
         <img
           src="/logo.svg"
           alt="tonedeaf"
           className="h-6 w-6 shrink-0 rounded-md shadow-xs"
         />
         <span
-          className="text-lg font-bold tracking-tight"
+          className="hidden md:inline text-lg font-bold tracking-tight"
           style={{ color: "var(--text-primary)" }}
         >
           tonedeaf
@@ -129,7 +129,7 @@ export function Sidebar() {
       </div>
 
       {/* Sidebar Search Input */}
-      <div className="mb-4 px-1">
+      <div className="mb-4 hidden md:block px-1">
         <div
           className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 transition-colors focus-within:border-[var(--accent)]"
           style={{
@@ -144,6 +144,7 @@ export function Sidebar() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search"
+            aria-label="Search library"
             className="w-full bg-transparent text-xs outline-none placeholder:text-[var(--text-secondary)]"
             style={{ color: "var(--text-primary)" }}
           />
@@ -171,7 +172,9 @@ export function Sidebar() {
                 <button
                   type="button"
                   onClick={() => navigate(id)}
-                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors ${
+                  title={label}
+                  aria-label={label}
+                  className={`flex w-full items-center justify-center md:justify-start gap-2.5 rounded-lg px-2 md:px-2.5 py-1.5 text-[13px] transition-colors ${
                     active ? "font-semibold" : "font-medium hover:bg-[var(--bg-surface-hover)]/60"
                   }`}
                   style={{
@@ -180,7 +183,7 @@ export function Sidebar() {
                   }}
                 >
                   <Icon className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-                  <span className="truncate">{label}</span>
+                  <span className="hidden md:inline truncate">{label}</span>
                 </button>
               </li>
             );
@@ -190,7 +193,7 @@ export function Sidebar() {
         {/* Library */}
         <div>
           <p
-            className="mb-1 px-2.5 text-[11px] font-semibold"
+            className="hidden md:block mb-1 px-2.5 text-[11px] font-semibold"
             style={{ color: "var(--text-secondary)" }}
           >
             Library
@@ -203,7 +206,9 @@ export function Sidebar() {
                   <button
                     type="button"
                     onClick={() => navigate(id)}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors ${
+                    title={label}
+                    aria-label={label}
+                    className={`flex w-full items-center justify-center md:justify-start gap-2.5 rounded-lg px-2 md:px-2.5 py-1.5 text-[13px] transition-colors ${
                       active ? "font-semibold" : "font-medium hover:bg-[var(--bg-surface-hover)]/60"
                     }`}
                     style={{
@@ -212,7 +217,7 @@ export function Sidebar() {
                     }}
                   >
                     <Icon className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-                    <span className="truncate">{label}</span>
+                    <span className="hidden md:inline truncate">{label}</span>
                   </button>
                 </li>
               );
@@ -223,7 +228,7 @@ export function Sidebar() {
         {pluginSidebarItems.length > 0 && (
           <div>
             <p
-              className="mb-1 px-2.5 text-[11px] font-semibold"
+              className="hidden md:block mb-1 px-2.5 text-[11px] font-semibold"
               style={{ color: "var(--text-secondary)" }}
             >
               Plugins
@@ -238,7 +243,9 @@ export function Sidebar() {
                     <button
                       type="button"
                       onClick={() => navigate(section)}
-                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors ${
+                      title={item.label}
+                      aria-label={item.label}
+                      className={`flex w-full items-center justify-center md:justify-start gap-2.5 rounded-lg px-2 md:px-2.5 py-1.5 text-[13px] transition-colors ${
                         active ? "font-semibold" : "font-medium hover:bg-[var(--bg-surface-hover)]/60"
                       }`}
                       style={{
@@ -247,7 +254,7 @@ export function Sidebar() {
                       }}
                     >
                       <PluginIcon className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-                      <span className="truncate">{item.label}</span>
+                      <span className="hidden md:inline truncate">{item.label}</span>
                     </button>
                   </li>
                 );
@@ -257,7 +264,7 @@ export function Sidebar() {
         )}
 
         {/* Playlists */}
-        <div className="group/playlists">
+        <div className="group/playlists hidden md:block">
           <div className="mb-1 flex items-center justify-between px-2.5">
             <p
               className="text-[11px] font-semibold"
@@ -395,7 +402,9 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => navigate("settings")}
-          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors ${
+          title="Settings"
+          aria-label="Settings"
+          className={`flex w-full items-center justify-center md:justify-start gap-2.5 rounded-lg px-2 md:px-2.5 py-1.5 text-[13px] transition-colors ${
             activeSection === "settings" && !hasSearch
               ? "font-semibold"
               : "font-medium hover:bg-[var(--bg-surface-hover)]/60"
@@ -412,7 +421,7 @@ export function Sidebar() {
           }}
         >
           <Settings className="h-4 w-4 shrink-0" />
-          <span>Settings</span>
+          <span className="hidden md:inline">Settings</span>
         </button>
       </div>
     </aside>

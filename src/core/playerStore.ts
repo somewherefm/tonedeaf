@@ -121,6 +121,18 @@ const EMPTY_QUEUE: QueueSnapshot = {
 
 let playbackListenersAttached = false;
 
+function reportPlaybackError(
+  err: unknown,
+  set: (partial: Partial<PlayerState>) => void,
+  get: () => PlayerState
+) {
+  const msg = String(err);
+  set({ playbackError: msg });
+  window.setTimeout(() => {
+    if (get().playbackError === msg) set({ playbackError: null });
+  }, 6000);
+}
+
 export const usePlayerStore = create<PlayerState>((set, get) => ({
   activeSection: "home",
   searchQuery: "",
@@ -299,11 +311,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         lastTickPerfMs: performance.now(),
       });
     } catch (err) {
-      const msg = String(err);
-      set({ playbackError: msg });
-      window.setTimeout(() => {
-        if (get().playbackError === msg) set({ playbackError: null });
-      }, 6000);
+      reportPlaybackError(err, set, get);
     }
   },
 
@@ -326,11 +334,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         lastTickPerfMs: performance.now(),
       });
     } catch (err) {
-      const msg = String(err);
-      set({ playbackError: msg });
-      window.setTimeout(() => {
-        if (get().playbackError === msg) set({ playbackError: null });
-      }, 6000);
+      reportPlaybackError(err, set, get);
     }
   },
 
@@ -344,49 +348,69 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   playNext: async () => {
-    const snap = await invoke<PlaybackStatePayload>("cmd_player_next");
-    set({
-      status: snap.status,
-      isPlaying: snap.status === "playing",
-      currentTrack: snap.track,
-      positionMs: snap.position_ms,
-      durationMs: snap.duration_ms,
-      lastTickPerfMs: performance.now(),
-    });
+    set({ playbackError: null });
+    try {
+      const snap = await invoke<PlaybackStatePayload>("cmd_player_next");
+      set({
+        status: snap.status,
+        isPlaying: snap.status === "playing",
+        currentTrack: snap.track,
+        positionMs: snap.position_ms,
+        durationMs: snap.duration_ms,
+        lastTickPerfMs: performance.now(),
+      });
+    } catch (err) {
+      reportPlaybackError(err, set, get);
+    }
   },
 
   playPrev: async () => {
-    const snap = await invoke<PlaybackStatePayload>("cmd_player_prev");
-    set({
-      status: snap.status,
-      isPlaying: snap.status === "playing",
-      currentTrack: snap.track,
-      positionMs: snap.position_ms,
-      durationMs: snap.duration_ms,
-      lastTickPerfMs: performance.now(),
-    });
+    set({ playbackError: null });
+    try {
+      const snap = await invoke<PlaybackStatePayload>("cmd_player_prev");
+      set({
+        status: snap.status,
+        isPlaying: snap.status === "playing",
+        currentTrack: snap.track,
+        positionMs: snap.position_ms,
+        durationMs: snap.duration_ms,
+        lastTickPerfMs: performance.now(),
+      });
+    } catch (err) {
+      reportPlaybackError(err, set, get);
+    }
   },
 
   togglePlayPause: async () => {
     const { status, currentTrack } = get();
     if (status === "playing") {
-      const snap = await invoke<PlaybackStatePayload>("cmd_player_pause");
-      set({
-        status: snap.status,
-        isPlaying: false,
-        positionMs: snap.position_ms,
-        lastTickPerfMs: performance.now(),
-      });
+      set({ playbackError: null });
+      try {
+        const snap = await invoke<PlaybackStatePayload>("cmd_player_pause");
+        set({
+          status: snap.status,
+          isPlaying: false,
+          positionMs: snap.position_ms,
+          lastTickPerfMs: performance.now(),
+        });
+      } catch (err) {
+        reportPlaybackError(err, set, get);
+      }
     } else if (status === "paused" || (status === "stopped" && currentTrack)) {
-      const snap = await invoke<PlaybackStatePayload>("cmd_player_resume");
-      set({
-        status: snap.status,
-        isPlaying: snap.status === "playing",
-        currentTrack: snap.track ?? currentTrack,
-        positionMs: snap.position_ms,
-        durationMs: snap.duration_ms,
-        lastTickPerfMs: performance.now(),
-      });
+      set({ playbackError: null });
+      try {
+        const snap = await invoke<PlaybackStatePayload>("cmd_player_resume");
+        set({
+          status: snap.status,
+          isPlaying: snap.status === "playing",
+          currentTrack: snap.track ?? currentTrack,
+          positionMs: snap.position_ms,
+          durationMs: snap.duration_ms,
+          lastTickPerfMs: performance.now(),
+        });
+      } catch (err) {
+        reportPlaybackError(err, set, get);
+      }
     }
   },
 
@@ -446,15 +470,20 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   queuePlayAt: async (activePos) => {
-    const snap = await invoke<PlaybackStatePayload>("cmd_queue_play_at", { activePos });
-    set({
-      status: snap.status,
-      isPlaying: snap.status === "playing",
-      currentTrack: snap.track,
-      positionMs: snap.position_ms,
-      durationMs: snap.duration_ms,
-      lastTickPerfMs: performance.now(),
-    });
+    set({ playbackError: null });
+    try {
+      const snap = await invoke<PlaybackStatePayload>("cmd_queue_play_at", { activePos });
+      set({
+        status: snap.status,
+        isPlaying: snap.status === "playing",
+        currentTrack: snap.track,
+        positionMs: snap.position_ms,
+        durationMs: snap.duration_ms,
+        lastTickPerfMs: performance.now(),
+      });
+    } catch (err) {
+      reportPlaybackError(err, set, get);
+    }
   },
 
   queueRemove: async (activePos) => {

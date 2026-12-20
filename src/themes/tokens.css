@@ -26,7 +26,17 @@
   --text-primary: #1d1d1f;
   --text-secondary: #5e606b;
   --accent: #e11d48;
+  --accent-foreground: #ffffff;
   --accent-soft: rgba(225, 29, 72, 0.12);
+  --status-error: #dc2626;
+  --status-warning: #b45309;
+  --status-success: #047857;
+}
+
+[data-mode="dark"] {
+  --status-error: #f87171;
+  --status-warning: #fbbf24;
+  --status-success: #34d399;
 }
 
 [data-mode="dark"][data-palette="clean"] {
@@ -38,6 +48,7 @@
   --text-primary: #f4f4f6;
   --text-secondary: #9a9aa6;
   --accent: #fb7185;
+  --accent-foreground: #121214;
   --accent-soft: rgba(251, 113, 133, 0.14);
 }
 
@@ -51,6 +62,7 @@
   --text-primary: #575279;
   --text-secondary: #797593;
   --accent: #d7827e;
+  --accent-foreground: #26233a;
   --accent-soft: rgba(215, 130, 126, 0.16);
 }
 
@@ -63,6 +75,7 @@
   --text-primary: #e0def4;
   --text-secondary: #908caa;
   --accent: #ebbcba;
+  --accent-foreground: #191724;
   --accent-soft: rgba(235, 188, 186, 0.16);
 }
 
@@ -76,6 +89,7 @@
   --text-primary: #4c4f69;
   --text-secondary: #6c6f85;
   --accent: #8839ef;
+  --accent-foreground: #ffffff;
   --accent-soft: rgba(136, 57, 239, 0.12);
 }
 
@@ -88,6 +102,7 @@
   --text-primary: #cdd6f4;
   --text-secondary: #a6adc8;
   --accent: #cba6f7;
+  --accent-foreground: #1e1e2e;
   --accent-soft: rgba(203, 166, 247, 0.15);
 }
 
@@ -101,6 +116,7 @@
   --text-primary: #3c3836;
   --text-secondary: #7c6f64;
   --accent: #98971a;
+  --accent-foreground: #1d2021;
   --accent-soft: rgba(152, 151, 26, 0.14);
 }
 
@@ -113,6 +129,7 @@
   --text-primary: #ebdbb2;
   --text-secondary: #bdae93;
   --accent: #b8bb26;
+  --accent-foreground: #1d2021;
   --accent-soft: rgba(184, 187, 38, 0.16);
 }
 
@@ -126,6 +143,7 @@
   --text-primary: #3760bf;
   --text-secondary: #6172b0;
   --accent: #587539;
+  --accent-foreground: #ffffff;
   --accent-soft: rgba(88, 117, 57, 0.14);
 }
 
@@ -138,6 +156,7 @@
   --text-primary: #c0caf5;
   --text-secondary: #7aa2f7;
   --accent: #9ece6a;
+  --accent-foreground: #1a1b26;
   --accent-soft: rgba(158, 206, 106, 0.15);
 }
 
@@ -243,12 +262,46 @@ body,
   animation: ambient-drift 20s ease-in-out infinite;
 }
 
+::selection {
+  background-color: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+input,
+textarea {
+  caret-color: var(--accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@keyframes reduced-fade-in {
+  from {
+    opacity: 0.4;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  .animate-ambient-drift {
+    animation: none;
+  }
+  .eq-bar {
+    animation: none;
+    transform: scaleY(0.6);
+  }
+  .animate-panel-in,
+  .animate-drawer-in {
+    animation: reduced-fade-in 120ms ease-out both;
+  }
+  button,
+  a,
+  [role="button"] {
+    transition-property: color, background-color, border-color, opacity;
+    transition-duration: 120ms;
   }
 }

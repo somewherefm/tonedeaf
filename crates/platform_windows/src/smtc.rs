@@ -37,14 +37,9 @@ enum SmtcCommand {
 }
 
 /// Windows 11 System Media Transport Controls (SMTC) integration on a dedicated WinRT MTA worker.
+#[derive(Default)]
 pub struct WindowsSmtcBridge {
     tx: Option<Sender<SmtcCommand>>,
-}
-
-impl Default for WindowsSmtcBridge {
-    fn default() -> Self {
-        Self { tx: None }
-    }
 }
 
 impl WindowsSmtcBridge {

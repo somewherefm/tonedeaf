@@ -122,8 +122,8 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
         <button
           type="button"
           onClick={() => setActiveSection("settings")}
-          className="mt-5 inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90"
-          style={{ backgroundColor: "var(--accent)" }}
+          className="mt-5 inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-opacity hover:opacity-90"
+          style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
         >
           Open Google Drive Settings
         </button>
@@ -144,7 +144,7 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
           type="button"
           onClick={() => void addFolderDialog()}
           className="mt-5 inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-opacity hover:opacity-90"
-          style={{ backgroundColor: "var(--accent)", color: "#ffffff" }}
+          style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
         >
           <FolderPlus className="h-4 w-4" />
           Add Music Folder
@@ -185,7 +185,7 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
                   className="rounded-md px-2.5 py-1 font-medium transition-colors"
                   style={{
                     backgroundColor: !gdrivePinnedOnly ? "var(--accent)" : "transparent",
-                    color: !gdrivePinnedOnly ? "#ffffff" : "var(--text-secondary)",
+                    color: !gdrivePinnedOnly ? "var(--accent-foreground)" : "var(--text-secondary)",
                   }}
                 >
                   All Cloud
@@ -196,7 +196,7 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
                   className="rounded-md px-2.5 py-1 font-medium transition-colors"
                   style={{
                     backgroundColor: gdrivePinnedOnly ? "var(--accent)" : "transparent",
-                    color: gdrivePinnedOnly ? "#ffffff" : "var(--text-secondary)",
+                    color: gdrivePinnedOnly ? "var(--accent-foreground)" : "var(--text-secondary)",
                   }}
                 >
                   Pinned Offline
@@ -240,7 +240,7 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
                     className="rounded-md px-2.5 py-1 font-medium transition-colors"
                     style={{
                       backgroundColor: sourceFilter === val ? "var(--accent)" : "transparent",
-                      color: sourceFilter === val ? "#ffffff" : "var(--text-secondary)",
+                      color: sourceFilter === val ? "var(--accent-foreground)" : "var(--text-secondary)",
                     }}
                   >
                     {label}
@@ -329,7 +329,7 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
                     type="button"
                     onClick={() => void openAlbum(album.id)}
                     onContextMenu={(e) => openAlbumMenu(e, album.id, album.title)}
-                    className="group text-left focus:outline-none"
+                    className="group rounded-lg text-left focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2"
                   >
                     <div className="relative overflow-hidden rounded-lg shadow-sm transition-transform duration-200 group-hover:scale-[1.02]">
                       <CoverArt hash={album.cover_hash} alt={album.title} size={300} />
@@ -365,7 +365,7 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
                           }
                         }}
                         className="absolute right-2 bottom-2 flex h-9 w-9 items-center justify-center rounded-full opacity-0 shadow-md transition-opacity duration-150 group-hover:opacity-100"
-                        style={{ backgroundColor: "var(--accent)", color: "#ffffff" }}
+                        style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
                       >
                         <Play className="h-4 w-4 translate-x-0.5 fill-current" />
                       </div>

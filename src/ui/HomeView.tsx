@@ -52,10 +52,19 @@ export function HomeView() {
           {albums.map((album) => (
             <div
               key={album.id}
+              role="button"
+              tabIndex={0}
               data-slot="home-album-card"
               onClick={() => handleOpenAlbum(album.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleOpenAlbum(album.id);
+                }
+              }}
               onContextMenu={(e) => openAlbumMenu(e, album.id, album.title)}
-              className="group cursor-pointer"
+              className="group cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2"
             >
               <div className="relative mb-2 overflow-hidden rounded-lg shadow-sm">
                 <CoverArt
@@ -128,9 +137,18 @@ export function HomeView() {
             return (
               <div
                 key={track.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => void playTracks(items, idx, sourceLabel, false)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void playTracks(items, idx, sourceLabel, false);
+                  }
+                }}
                 onContextMenu={(e) => openTrackMenu(e, track)}
-                className="group flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--bg-surface-hover)]"
+                className="group flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--bg-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px]"
                 style={{
                   backgroundColor: isCurrent ? "var(--accent-soft)" : undefined,
                 }}

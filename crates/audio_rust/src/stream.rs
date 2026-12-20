@@ -661,7 +661,7 @@ mod tests {
                 );
                 let _ = sock.write_all(b"0123456789ABCDEF");
                 let mut meta = b"StreamTitle='Bill Evans - Waltz for Debby';".to_vec();
-                while meta.len() % 16 != 0 {
+                while !meta.len().is_multiple_of(16) {
                     meta.push(0);
                 }
                 let _ = sock.write_all(&[(meta.len() / 16) as u8]);

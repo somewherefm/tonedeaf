@@ -94,7 +94,7 @@ export function PlaylistsView() {
                 setTimeout(() => setStatusBanner(null), 4000);
               }
             }}
-            className="group relative aspect-square w-44 shrink-0 overflow-hidden rounded-xl shadow-md focus:outline-none"
+            className="group relative aspect-square w-44 shrink-0 overflow-hidden rounded-xl shadow-md focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2"
             title={playlist.cover_hash ? "Change Playlist Cover" : "Upload Playlist Cover"}
           >
             <CoverArt hash={playlist.cover_hash} alt={playlist.name} size={800} />
@@ -127,8 +127,8 @@ export function PlaylistsView() {
                 />
                 <button
                   type="submit"
-                  className="rounded-lg px-3 py-1.5 text-xs font-medium text-white"
-                  style={{ backgroundColor: "var(--accent)" }}
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
                 >
                   Save
                 </button>
@@ -175,8 +175,8 @@ export function PlaylistsView() {
                 type="button"
                 disabled={tracks.length === 0}
                 onClick={() => void playTracks(tracks, 0, playlist.name, false)}
-                className="inline-flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
-                style={{ backgroundColor: "var(--accent)" }}
+                className="inline-flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
               >
                 <Play className="h-4 w-4 fill-current" />
                 Play
@@ -435,8 +435,8 @@ export function PlaylistsView() {
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+              style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
             >
               <Plus className="h-3.5 w-3.5" />
               Create

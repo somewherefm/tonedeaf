@@ -1,11 +1,15 @@
 import {
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Cloud,
   FolderOpen,
   FolderPlus,
   Info,
   Palette,
   Puzzle,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Trash2,
   Volume2,
@@ -13,12 +17,19 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
+import { formatBytes } from "../core/format";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
 import { isPluginEnabledInList, usePluginStore } from "../core/pluginStore";
 import { useSkinStore } from "../core/skinStore";
 import { useThemeStore } from "../core/themeStore";
-import type { GridDensity, ReplayGainMode, ThemeMode, ThemePalette } from "../core/types";
+import type {
+  GridDensity,
+  PluginDescriptor,
+  ReplayGainMode,
+  ThemeMode,
+  ThemePalette,
+} from "../core/types";
 import { CustomSelect, Slider } from "./CustomControls";
 import { EqualizerPanel } from "./EqualizerPanel";
 import { GdriveSettingsCard } from "./GdriveSettingsCard";
@@ -41,8 +52,8 @@ const CATEGORIES: {
   { id: "audio", label: "Audio & Playback", icon: Volume2 },
   { id: "equalizer", label: "Equalizer", icon: SlidersHorizontal },
   { id: "appearance", label: "Appearance", icon: Palette },
-  { id: "plugins", label: "Plugins", icon: Puzzle },
-  { id: "network", label: "Network", icon: Wifi },
+  { id: "plugins", label: "Add-ons", icon: Puzzle },
+  { id: "network", label: "Privacy & Offline", icon: Wifi },
   { id: "about", label: "About & Shortcuts", icon: Info },
 ];
 
@@ -85,7 +96,7 @@ function ToggleSwitch({
       aria-checked={checked}
       aria-label={ariaLabel}
       onClick={() => onChange(!checked)}
-      className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none"
+      className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2"
       style={{
         backgroundColor: checked ? "var(--accent)" : "var(--bg-sidebar)",
         border: "1px solid var(--border-subtle)",
@@ -101,8 +112,31 @@ function ToggleSwitch({
   );
 }
 
+function formatAddonContributions(plugin: PluginDescriptor): string {
+  const parts: string[] = [];
+  if (plugin.contributions.sidebar_items.length > 0) {
+    const labels = plugin.contributions.sidebar_items.map((item) => item.label);
+    parts.push(`Adds ${labels.join(", ")} to the sidebar`);
+  }
+  if (plugin.contributions.now_playing_badges.length > 0) {
+    parts.push("shows a badge in Now Playing");
+  }
+  if (parts.length === 0 && plugin.contributions.views.length > 0) {
+    parts.push("adds a view");
+  }
+  if (parts.length === 0) {
+    return "No sidebar or player additions";
+  }
+  const joined = parts.join(" and ");
+  return joined.charAt(0).toUpperCase() + joined.slice(1);
+}
+
 export function SettingsView() {
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>("library");
+  const [showPlaybackAdvanced, setShowPlaybackAdvanced] = useState(false);
+  const [showAppearanceAdvanced, setShowAppearanceAdvanced] = useState(false);
+  const [showNetworkAdvanced, setShowNetworkAdvanced] = useState(false);
+  const [showImportSecurityDetails, setShowImportSecurityDetails] = useState(false);
 
   const {
     mode,
@@ -138,6 +172,7 @@ export function SettingsView() {
   const darkOnlyScheme =
     activeSchemeModes.length === 1 && activeSchemeModes[0] === "dark";
   const {
+    appVersion,
     folders,
     scanning,
     scanProgress,
@@ -171,6 +206,7 @@ export function SettingsView() {
   const [allowlistDrafts, setAllowlistDrafts] = useState<Record<string, string>>({});
 
   const {
+    setActiveSection,
     devices,
     selectedDeviceId,
     selectDevice,
@@ -183,6 +219,26 @@ export function SettingsView() {
     autoMixEnabled,
     setAudioPrefs,
   } = usePlayerStore();
+
+  const handleResetPlaybackDefaults = () => {
+    void setReplayGainMode("track");
+    void setAudioPrefs({
+      playback_speed: 1.0,
+      crossfade_ms: 0,
+      exponential_volume: false,
+      auto_mix_enabled: false,
+    });
+  };
+
+  const handleResetAppearanceDefaults = () => {
+    setMode("system");
+    setPalette("clean");
+    setDensity("comfortable");
+    setArtworkAccent(true);
+    if (activeSkin && activeSkin.id !== "clean") {
+      void setActiveSkin("clean");
+    }
+  };
 
   return (
     <div className="flex h-full min-h-0">
@@ -254,8 +310,8 @@ export function SettingsView() {
                     <button
                       type="button"
                       onClick={() => void addFolderDialog()}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white"
-                      style={{ backgroundColor: "var(--accent)" }}
+                      className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                      style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
                     >
                       <FolderPlus className="h-3.5 w-3.5" />
                       Add Folder
@@ -362,15 +418,15 @@ export function SettingsView() {
                   style={{ borderColor: "var(--border-subtle)" }}
                 >
                   <div>
-                    <span>Enable MusicBrainz metadata lookup</span>
+                    <span>Look up missing song info online</span>
                     <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                      Show online MusicBrainz & Cover Art Archive search inside the Metadata Editor.
+                      Search MusicBrainz and Cover Art Archive inside the Metadata Editor.
                     </p>
                   </div>
                   <ToggleSwitch
                     checked={musicbrainzEnabled}
                     onChange={(v) => void setDesktopSettings({ musicbrainzEnabled: v })}
-                    ariaLabel="Enable MusicBrainz metadata lookup"
+                    ariaLabel="Look up missing song info online"
                   />
                 </div>
 
@@ -381,7 +437,10 @@ export function SettingsView() {
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1.5 text-xs font-semibold">
-                        <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+                        <AlertTriangle
+                          className="h-3.5 w-3.5"
+                          style={{ color: "var(--status-warning)" }}
+                        />
                         <span>Unparsable Files ({unparsableFiles.length})</span>
                       </div>
                       <button
@@ -434,17 +493,62 @@ export function SettingsView() {
                 )}
               </section>
 
-              {isPluginEnabledInList(plugins, "google-drive") && <GdriveSettingsCard />}
+              {isPluginEnabledInList(plugins, "google-drive") ? (
+                <GdriveSettingsCard />
+              ) : (
+                <section
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-5"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div className="flex items-start gap-2.5">
+                    <Cloud className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                    <div>
+                      <h4 className="text-sm font-semibold">Google Drive</h4>
+                      <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                        Turn on Google Drive in Add-ons to stream music from your personal cloud.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveCategory("plugins")}
+                    className="rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)]"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    Open Add-ons
+                  </button>
+                </section>
+              )}
             </>
           )}
 
           {activeCategory === "audio" && (
             <>
-              <div>
-                <h3 className="text-xl font-bold tracking-tight">Audio & Playback</h3>
-                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-                  Configure output device, loudness normalization, crossfade, and playback feel.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-xl font-bold tracking-tight">Audio &amp; Playback</h3>
+                  <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                    Choose your speakers, balance song volume, and adjust how songs transition.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleResetPlaybackDefaults}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)]"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset to Defaults
+                </button>
               </div>
 
               <section
@@ -455,7 +559,7 @@ export function SettingsView() {
                 }}
               >
                 <div className="flex items-center justify-between">
-                  <h4 className="text-sm font-semibold">Output & Loudness</h4>
+                  <h4 className="text-sm font-semibold">Output &amp; Volume</h4>
                   <button
                     type="button"
                     onClick={() => void loadDevices()}
@@ -493,49 +597,23 @@ export function SettingsView() {
                   style={{ borderColor: "var(--border-subtle)" }}
                 >
                   <div>
-                    <span className="text-sm">ReplayGain Normalization</span>
+                    <span className="text-sm">Volume Leveling</span>
                     <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                      Levels perceived loudness across tracks using peak-safe limiting.
+                      Keeps songs at a consistent volume so quiet and loud tracks match better.
                     </p>
                   </div>
                   <CustomSelect<ReplayGainMode>
                     value={replayGainMode}
                     align="right"
-                    ariaLabel="ReplayGain mode"
+                    ariaLabel="Volume leveling"
                     className="w-40"
                     options={[
                       { value: "off", label: "Off" },
-                      { value: "track", label: "Track Gain" },
-                      { value: "album", label: "Album Gain" },
+                      { value: "track", label: "Per Song" },
+                      { value: "album", label: "Per Album" },
                     ]}
                     onChange={(val) => void setReplayGainMode(val)}
                   />
-                </div>
-
-                <div
-                  className="flex items-center justify-between gap-4 border-t pt-3"
-                  style={{ borderColor: "var(--border-subtle)" }}
-                >
-                  <div>
-                    <span className="text-sm">Analyze Untagged Loudness (EBU R128)</span>
-                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                      {analyzingLoudness && loudnessProgress
-                        ? `Analyzing ${loudnessProgress.analyzed}/${loudnessProgress.total}: ${loudnessProgress.current_title}`
-                        : "Compute ReplayGain values for tracks without embedded loudness tags."}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={analyzingLoudness}
-                    onClick={() => void startLoudnessAnalysis()}
-                    className="shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-                    style={{
-                      backgroundColor: "var(--bg-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    {analyzingLoudness ? "Analyzing..." : "Analyze Library"}
-                  </button>
                 </div>
               </section>
 
@@ -548,30 +626,13 @@ export function SettingsView() {
               >
                 <h4 className="text-sm font-semibold">Playback Behavior</h4>
 
-                <div className="flex items-center justify-between gap-4 text-sm">
-                  <div>
-                    <span>Exponential Volume Curve</span>
-                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                      Applies perceptual cubic scaling (x³) for smoother low-volume control.
-                    </p>
-                  </div>
-                  <ToggleSwitch
-                    checked={exponentialVolume}
-                    onChange={(v) => void setAudioPrefs({ exponential_volume: v })}
-                    ariaLabel="Exponential Volume Curve"
-                  />
-                </div>
-
-                <div
-                  className="flex items-center justify-between gap-4 border-t pt-3"
-                  style={{ borderColor: "var(--border-subtle)" }}
-                >
+                <div className="flex items-center justify-between gap-4">
                   <div>
                     <span className="text-sm">Crossfade</span>
                     <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
                       {crossfadeMs === 0
-                        ? "Off (sample-accurate gapless)"
-                        : `${(crossfadeMs / 1000).toFixed(1)}s equal-power blend`}
+                        ? "Off (seamless)"
+                        : `${(crossfadeMs / 1000).toFixed(1)}s fade between songs`}
                     </p>
                   </div>
                   <div className="w-44">
@@ -593,7 +654,7 @@ export function SettingsView() {
                   <div>
                     <span className="text-sm">Playback Speed</span>
                     <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                      Pitch-preserving WSOLA speed ({playbackSpeed.toFixed(2)}x).
+                      Change speed without changing pitch ({playbackSpeed.toFixed(2)}x).
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -627,7 +688,7 @@ export function SettingsView() {
                   <div>
                     <span>Smart Auto-Mix</span>
                     <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                      Automatically append shuffled library tracks when the queue reaches the end.
+                      Keep playing random songs from your library when the queue ends.
                     </p>
                   </div>
                   <ToggleSwitch
@@ -638,6 +699,72 @@ export function SettingsView() {
                 </div>
               </section>
 
+              <section
+                className="rounded-xl border"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setShowPlaybackAdvanced((v) => !v)}
+                  className="flex w-full items-center justify-between px-5 py-3.5 text-left text-sm font-semibold"
+                >
+                  <span>Advanced</span>
+                  {showPlaybackAdvanced ? (
+                    <ChevronDown className="h-4 w-4 opacity-70" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 opacity-70" />
+                  )}
+                </button>
+                {showPlaybackAdvanced && (
+                  <div
+                    className="space-y-4 border-t px-5 py-4"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <div className="flex items-center justify-between gap-4">
+                      <div>
+                        <span className="text-sm">Scan songs for volume leveling</span>
+                        <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                          {analyzingLoudness && loudnessProgress
+                            ? `Scanning ${loudnessProgress.analyzed}/${loudnessProgress.total}: ${loudnessProgress.current_title}`
+                            : "Measure songs that don't have saved volume info yet."}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={analyzingLoudness}
+                        onClick={() => void startLoudnessAnalysis()}
+                        className="shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                        style={{
+                          backgroundColor: "var(--bg-canvas)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        {analyzingLoudness ? "Scanning..." : "Scan Library"}
+                      </button>
+                    </div>
+
+                    <div
+                      className="flex items-center justify-between gap-4 border-t pt-3 text-sm"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      <div>
+                        <span>Smoother low-volume slider</span>
+                        <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                          Gives you finer control when listening quietly.
+                        </p>
+                      </div>
+                      <ToggleSwitch
+                        checked={exponentialVolume}
+                        onChange={(v) => void setAudioPrefs({ exponential_volume: v })}
+                        ariaLabel="Smoother low-volume slider"
+                      />
+                    </div>
+                  </div>
+                )}
+              </section>
             </>
           )}
 
@@ -646,7 +773,7 @@ export function SettingsView() {
               <div>
                 <h3 className="text-xl font-bold tracking-tight">Equalizer</h3>
                 <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-                  10-band parametric equalizer with per-device profiles and custom presets.
+                  10-band equalizer. Fine-tune bass, mids, and treble for each speaker or headphone.
                 </p>
               </div>
 
@@ -665,11 +792,25 @@ export function SettingsView() {
 
           {activeCategory === "appearance" && (
             <>
-              <div>
-                <h3 className="text-xl font-bold tracking-tight">Appearance</h3>
-                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-                  Customize theme mode, colour palette, grid density, and Now Playing ambience.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-xl font-bold tracking-tight">Appearance</h3>
+                  <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                    Customize theme mode, colour palette, grid density, and Now Playing ambience.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleResetAppearanceDefaults}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)]"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset to Defaults
+                </button>
               </div>
 
               <section
@@ -794,7 +935,7 @@ export function SettingsView() {
                         backgroundColor: "var(--bg-canvas)",
                       }}
                     >
-                      Import .tdskin...
+                      Install Skin File…
                     </button>
                     <button
                       type="button"
@@ -815,9 +956,9 @@ export function SettingsView() {
                   <div
                     className="flex items-center justify-between rounded-lg border px-3 py-2 text-xs"
                     style={{
-                      borderColor: "rgba(239, 68, 68, 0.4)",
-                      backgroundColor: "rgba(239, 68, 68, 0.1)",
-                      color: "#ef4444",
+                      borderColor: "color-mix(in srgb, var(--status-error) 45%, transparent)",
+                      backgroundColor: "color-mix(in srgb, var(--status-error) 12%, transparent)",
+                      color: "var(--status-error)",
                     }}
                   >
                     <span>{skinError}</span>
@@ -831,8 +972,9 @@ export function SettingsView() {
                   <div
                     className="rounded-lg border px-3 py-2 text-xs"
                     style={{
-                      borderColor: "rgba(245, 158, 11, 0.4)",
-                      backgroundColor: "rgba(245, 158, 11, 0.1)",
+                      borderColor: "color-mix(in srgb, var(--status-warning) 45%, transparent)",
+                      backgroundColor: "color-mix(in srgb, var(--status-warning) 12%, transparent)",
+                      color: "var(--status-warning)",
                     }}
                   >
                     {skinWarnings.map((w, idx) => (
@@ -867,8 +1009,11 @@ export function SettingsView() {
                         onClick={() => void removeSkin(activeSkin.id)}
                         title="Uninstall skin"
                         aria-label="Uninstall active skin"
-                        className="rounded-lg border p-2 text-red-400 transition-colors hover:bg-red-500/10"
-                        style={{ borderColor: "var(--border-subtle)" }}
+                        className="rounded-lg border p-2 transition-colors hover:bg-[var(--bg-surface-hover)]"
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--status-error)",
+                        }}
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -948,22 +1093,45 @@ export function SettingsView() {
                     );
                   })}
 
-                <div
-                  className="flex items-center justify-between gap-4 border-t pt-3 text-sm"
-                  style={{ borderColor: "var(--border-subtle)" }}
+              </section>
+
+              <section
+                className="rounded-xl border"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setShowAppearanceAdvanced((v) => !v)}
+                  className="flex w-full items-center justify-between px-5 py-3.5 text-left text-sm font-semibold"
                 >
-                  <div>
-                    <span>Developer Mode (Skin Hot-Reload)</span>
-                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                      Automatically re-sanitizes and reloads folder skins when files change.
-                    </p>
+                  <span>Advanced</span>
+                  {showAppearanceAdvanced ? (
+                    <ChevronDown className="h-4 w-4 opacity-70" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 opacity-70" />
+                  )}
+                </button>
+                {showAppearanceAdvanced && (
+                  <div
+                    className="flex items-center justify-between gap-4 border-t px-5 py-4 text-sm"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <div>
+                      <span>Developer Mode (Skin Hot-Reload)</span>
+                      <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                        Automatically reload skin files when you edit them in the skins folder.
+                      </p>
+                    </div>
+                    <ToggleSwitch
+                      checked={developerMode}
+                      onChange={(v) => void setDeveloperMode(v)}
+                      ariaLabel="Developer Mode (Skin Hot-Reload)"
+                    />
                   </div>
-                  <ToggleSwitch
-                    checked={developerMode}
-                    onChange={(v) => void setDeveloperMode(v)}
-                    ariaLabel="Developer Mode (Skin Hot-Reload)"
-                  />
-                </div>
+                )}
               </section>
 
             </>
@@ -972,9 +1140,9 @@ export function SettingsView() {
           {activeCategory === "plugins" && (
             <>
               <div>
-                <h3 className="text-xl font-bold tracking-tight">Plugins</h3>
+                <h3 className="text-xl font-bold tracking-tight">Add-ons</h3>
                 <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-                  Manage optional built-in plugins and their UI contributions. All optional plugins default OFF.
+                  Optional features you can turn on or off. All optional add-ons start turned off.
                 </p>
               </div>
 
@@ -1010,15 +1178,35 @@ export function SettingsView() {
                         {plugin.description}
                       </p>
                       <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                        Contributions:{" "}
-                        {[
-                          plugin.contributions.sidebar_items.length > 0 && "Sidebar",
-                          plugin.contributions.views.length > 0 && "View",
-                          plugin.contributions.now_playing_badges.length > 0 && "Player Badge",
-                        ]
-                          .filter(Boolean)
-                          .join(", ") || "None"}
+                        {formatAddonContributions(plugin)}
                       </p>
+                      {plugin.id === "google-drive" && plugin.enabled && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setActiveSection("gdrive")}
+                            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                            style={{
+                              backgroundColor: "var(--accent)",
+                              color: "var(--accent-foreground)",
+                            }}
+                          >
+                            <Cloud className="h-3 w-3" />
+                            Open Google Drive
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActiveCategory("library")}
+                            className="rounded-lg border px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-surface-hover)]"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            Account &amp; Storage
+                          </button>
+                        </div>
+                      )}
                     </div>
                     <ToggleSwitch
                       checked={plugin.enabled}
@@ -1035,9 +1223,9 @@ export function SettingsView() {
           {activeCategory === "network" && (
             <>
               <div>
-                <h3 className="text-xl font-bold tracking-tight">Network &amp; Privacy</h3>
+                <h3 className="text-xl font-bold tracking-tight">Privacy &amp; Offline</h3>
                 <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-                  All network calls run in Rust only. Control Offline Mode, per-plugin host allowlists, and inspect recent transfers.
+                  Control Offline Mode, allowed websites, and recent network activity.
                 </p>
               </div>
 
@@ -1052,7 +1240,8 @@ export function SettingsView() {
                   <div>
                     <span className="text-sm font-semibold">Offline Mode</span>
                     <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                      Blocks all outbound requests (MusicBrainz, LRCLIB, Online Radio) and stops any active radio stream cleanly.
+                      Blocks all outbound requests (MusicBrainz, LRCLIB, Online Radio, and Google
+                      Drive streaming) and stops any active radio stream cleanly.
                     </p>
                   </div>
                   <ToggleSwitch
@@ -1064,146 +1253,187 @@ export function SettingsView() {
               </section>
 
               <section
-                className="space-y-3 rounded-xl border p-5"
+                className="rounded-xl border"
                 style={{
                   backgroundColor: "var(--bg-surface)",
                   borderColor: "var(--border-subtle)",
                 }}
               >
-                <div>
-                  <h4 className="text-sm font-semibold">Per-Plugin Host Allowlists</h4>
-                  <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                    Comma-separated host patterns (supports <code>*</code> and <code>*.domain</code>).
-                  </p>
-                </div>
-                {plugins.map((plugin) => {
-                  const currentList =
-                    networkSettings.plugin_allowlists[plugin.id] ??
-                    plugin.default_allowed_hosts;
-                  const draft =
-                    allowlistDrafts[plugin.id] ?? currentList.join(", ");
-                  return (
-                    <div
-                      key={plugin.id}
-                      className="space-y-1.5 border-t pt-3 text-xs"
-                      style={{ borderColor: "var(--border-subtle)" }}
-                    >
-                      <div className="font-medium">{plugin.name}</div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          value={draft}
-                          onChange={(e) =>
-                            setAllowlistDrafts((prev) => ({
-                              ...prev,
-                              [plugin.id]: e.target.value,
-                            }))
-                          }
-                          className="flex-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs outline-none"
-                          style={{
-                            backgroundColor: "var(--bg-canvas)",
-                            borderColor: "var(--border-subtle)",
-                          }}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const hosts = draft
-                              .split(",")
-                              .map((s) => s.trim())
-                              .filter(Boolean);
-                            void setPluginAllowlist(plugin.id, hosts);
-                          }}
-                          className="rounded-lg px-3 py-1.5 font-semibold text-white"
-                          style={{ backgroundColor: "var(--accent)" }}
-                        >
-                          Save
-                        </button>
+                <button
+                  type="button"
+                  onClick={() => setShowNetworkAdvanced((v) => !v)}
+                  className="flex w-full items-center justify-between px-5 py-3.5 text-left text-sm font-semibold"
+                >
+                  <span>Advanced</span>
+                  {showNetworkAdvanced ? (
+                    <ChevronDown className="h-4 w-4 opacity-70" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 opacity-70" />
+                  )}
+                </button>
+                {showNetworkAdvanced && (
+                  <div
+                    className="space-y-6 border-t px-5 py-4"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <div className="space-y-3">
+                      <div>
+                        <h4 className="text-sm font-semibold">Per-Add-on Host Allowlists</h4>
+                        <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                          Comma-separated host patterns (supports <code>*</code> and{" "}
+                          <code>*.domain</code>).
+                        </p>
                       </div>
-                    </div>
-                  );
-                })}
-              </section>
-
-              <section
-                className="space-y-3 rounded-xl border p-5"
-                style={{
-                  backgroundColor: "var(--bg-surface)",
-                  borderColor: "var(--border-subtle)",
-                }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h4 className="text-sm font-semibold">Network Activity Log</h4>
-                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                      Records host, purpose, and byte count only. Full URLs, query strings, and auth tokens are never stored.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void refreshNetworkLog()}
-                      className="rounded-lg border px-2.5 py-1 text-xs"
-                      style={{ borderColor: "var(--border-subtle)" }}
-                    >
-                      Refresh
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void clearNetworkLog()}
-                      className="rounded-lg border px-2.5 py-1 text-xs"
-                      style={{ borderColor: "var(--border-subtle)" }}
-                    >
-                      Clear
-                    </button>
-                  </div>
-                </div>
-
-                {networkLog.length === 0 ? (
-                  <p className="py-4 text-center text-xs" style={{ color: "var(--text-secondary)" }}>
-                    No outbound network activity recorded in this session.
-                  </p>
-                ) : (
-                  <div className="max-h-64 overflow-y-auto rounded-lg border text-xs" style={{ borderColor: "var(--border-subtle)" }}>
-                    <table className="w-full border-collapse text-left">
-                      <thead>
-                        <tr className="border-b text-[11px]" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}>
-                          <th className="px-2.5 py-1.5">Time</th>
-                          <th className="px-2.5 py-1.5">Host</th>
-                          <th className="px-2.5 py-1.5">Purpose</th>
-                          <th className="px-2.5 py-1.5 text-right">Bytes</th>
-                          <th className="px-2.5 py-1.5 text-right">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {networkLog.map((entry) => (
-                          <tr
-                            key={entry.id}
-                            className="border-b last:border-b-0"
+                      {plugins.map((plugin) => {
+                        const currentList =
+                          networkSettings.plugin_allowlists[plugin.id] ??
+                          plugin.default_allowed_hosts;
+                        const draft =
+                          allowlistDrafts[plugin.id] ?? currentList.join(", ");
+                        return (
+                          <div
+                            key={plugin.id}
+                            className="space-y-1.5 border-t pt-3 text-xs"
                             style={{ borderColor: "var(--border-subtle)" }}
                           >
-                            <td className="px-2.5 py-1.5 tabular-nums" style={{ color: "var(--text-secondary)" }}>
-                              {new Date(entry.timestamp * 1000).toLocaleTimeString()}
-                            </td>
-                            <td className="px-2.5 py-1.5 font-mono">{entry.host}</td>
-                            <td className="px-2.5 py-1.5">{entry.purpose}</td>
-                            <td className="px-2.5 py-1.5 text-right tabular-nums">
-                              {entry.bytes.toLocaleString()} B
-                            </td>
-                            <td
-                              className="px-2.5 py-1.5 text-right font-medium"
-                              style={{ color: entry.blocked ? "#ef4444" : "var(--accent)" }}
-                            >
-                              {entry.blocked ? "Blocked" : "Allowed"}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                            <div className="font-medium">{plugin.name}</div>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={draft}
+                                onChange={(e) =>
+                                  setAllowlistDrafts((prev) => ({
+                                    ...prev,
+                                    [plugin.id]: e.target.value,
+                                  }))
+                                }
+                                className="flex-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs outline-none"
+                                style={{
+                                  backgroundColor: "var(--bg-canvas)",
+                                  borderColor: "var(--border-subtle)",
+                                }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const hosts = draft
+                                    .split(",")
+                                    .map((s) => s.trim())
+                                    .filter(Boolean);
+                                  void setPluginAllowlist(plugin.id, hosts);
+                                }}
+                                className="rounded-lg px-3 py-1.5 font-semibold"
+                                style={{
+                                  backgroundColor: "var(--accent)",
+                                  color: "var(--accent-foreground)",
+                                }}
+                              >
+                                Save
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div
+                      className="space-y-3 border-t pt-4"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-sm font-semibold">Network Activity Log</h4>
+                          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                            Records host, purpose, and transfer size only. Full URLs, query
+                            strings, and auth tokens are never stored.
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void refreshNetworkLog()}
+                            className="rounded-lg border px-2.5 py-1 text-xs"
+                            style={{ borderColor: "var(--border-subtle)" }}
+                          >
+                            Refresh
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void clearNetworkLog()}
+                            className="rounded-lg border px-2.5 py-1 text-xs"
+                            style={{ borderColor: "var(--border-subtle)" }}
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+
+                      {networkLog.length === 0 ? (
+                        <p
+                          className="py-4 text-center text-xs"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          No outbound network activity recorded in this session.
+                        </p>
+                      ) : (
+                        <div
+                          className="max-h-64 overflow-y-auto rounded-lg border text-xs"
+                          style={{ borderColor: "var(--border-subtle)" }}
+                        >
+                          <table className="w-full border-collapse text-left">
+                            <thead>
+                              <tr
+                                className="border-b text-[11px]"
+                                style={{
+                                  borderColor: "var(--border-subtle)",
+                                  color: "var(--text-secondary)",
+                                }}
+                              >
+                                <th className="px-2.5 py-1.5">Time</th>
+                                <th className="px-2.5 py-1.5">Host</th>
+                                <th className="px-2.5 py-1.5">Purpose</th>
+                                <th className="px-2.5 py-1.5 text-right">Size</th>
+                                <th className="px-2.5 py-1.5 text-right">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {networkLog.map((entry) => (
+                                <tr
+                                  key={entry.id}
+                                  className="border-b last:border-b-0"
+                                  style={{ borderColor: "var(--border-subtle)" }}
+                                >
+                                  <td
+                                    className="px-2.5 py-1.5 tabular-nums"
+                                    style={{ color: "var(--text-secondary)" }}
+                                  >
+                                    {new Date(entry.timestamp * 1000).toLocaleTimeString()}
+                                  </td>
+                                  <td className="px-2.5 py-1.5 font-mono">{entry.host}</td>
+                                  <td className="px-2.5 py-1.5">{entry.purpose}</td>
+                                  <td className="px-2.5 py-1.5 text-right tabular-nums">
+                                    {formatBytes(entry.bytes, { decimals: true })}
+                                  </td>
+                                  <td
+                                    className="px-2.5 py-1.5 text-right font-medium"
+                                    style={{
+                                      color: entry.blocked
+                                        ? "var(--status-error)"
+                                        : "var(--status-success)",
+                                    }}
+                                  >
+                                    {entry.blocked ? "Blocked" : "Allowed"}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </section>
-
             </>
           )}
 
@@ -1230,16 +1460,18 @@ export function SettingsView() {
                       Local-first lossless music player
                     </p>
                   </div>
-                  <span
-                    className="rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums"
-                    style={{
-                      backgroundColor: "var(--bg-canvas)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-secondary)",
-                    }}
-                  >
-                    v1.0.0
-                  </span>
+                  {appVersion && (
+                    <span
+                      className="rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      v{appVersion}
+                    </span>
+                  )}
                 </div>
 
                 <div
@@ -1297,12 +1529,15 @@ export function SettingsView() {
             }}
           >
             <div className="flex items-start gap-3">
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+              <AlertTriangle
+                className="mt-0.5 h-5 w-5 shrink-0"
+                style={{ color: "var(--status-warning)" }}
+              />
               <div>
-                <h4 className="text-base font-bold">Install Local Skinpack?</h4>
+                <h4 className="text-base font-bold">Install Skin File?</h4>
                 <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-                  A local <code>.tdskin</code> SHA-256 hash only verifies file integrity, not
-                  trust. Only install skins from authors you trust.
+                  Only install skin files from authors you trust. Checking the file fingerprint only
+                  confirms it was not changed, not that it is safe.
                 </p>
               </div>
             </div>
@@ -1325,25 +1560,48 @@ export function SettingsView() {
                 <span>{pendingImport.inspection.author}</span>
               </div>
               <div className="flex justify-between">
-                <span style={{ color: "var(--text-secondary)" }}>Base Layout</span>
-                <span>{pendingImport.inspection.base_layout}</span>
-              </div>
-              <div className="flex justify-between">
                 <span style={{ color: "var(--text-secondary)" }}>Assets</span>
                 <span>{pendingImport.inspection.asset_count}</span>
               </div>
-              <div className="pt-1">
-                <span style={{ color: "var(--text-secondary)" }}>SHA-256</span>
-                <p className="mt-0.5 break-all font-mono text-[10px] opacity-80">
-                  {pendingImport.inspection.sha256}
-                </p>
+
+              <div className="border-t pt-2" style={{ borderColor: "var(--border-subtle)" }}>
+                <button
+                  type="button"
+                  onClick={() => setShowImportSecurityDetails((v) => !v)}
+                  className="flex w-full items-center justify-between text-left text-[11px] font-medium"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <span>Security details</span>
+                  {showImportSecurityDetails ? (
+                    <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 opacity-70" />
+                  )}
+                </button>
+                {showImportSecurityDetails && (
+                  <div className="mt-2 space-y-1.5">
+                    <div className="flex justify-between">
+                      <span style={{ color: "var(--text-secondary)" }}>Base Layout</span>
+                      <span>{pendingImport.inspection.base_layout}</span>
+                    </div>
+                    <div>
+                      <span style={{ color: "var(--text-secondary)" }}>SHA-256</span>
+                      <p className="mt-0.5 break-all font-mono text-[10px] opacity-80">
+                        {pendingImport.inspection.sha256}
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={cancelPendingImport}
+                onClick={() => {
+                  setShowImportSecurityDetails(false);
+                  cancelPendingImport();
+                }}
                 className="rounded-lg border px-4 py-1.5 text-xs font-medium"
                 style={{ borderColor: "var(--border-subtle)" }}
               >
@@ -1351,9 +1609,12 @@ export function SettingsView() {
               </button>
               <button
                 type="button"
-                onClick={() => void confirmImportPendingSkin()}
-                className="rounded-lg px-4 py-1.5 text-xs font-semibold text-white"
-                style={{ backgroundColor: "var(--accent)" }}
+                onClick={() => {
+                  setShowImportSecurityDetails(false);
+                  void confirmImportPendingSkin();
+                }}
+                className="rounded-lg px-4 py-1.5 text-xs font-semibold"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
               >
                 Install Skin
               </button>

@@ -36,7 +36,7 @@ export function TitleBar() {
       {/* Left sidebar cap */}
       <div
         data-tauri-drag-region
-        className="flex h-full w-60 shrink-0 items-center border-r px-3"
+        className="flex h-full w-16 md:w-60 shrink-0 items-center border-r px-3 transition-[width] duration-150"
         style={{
           backgroundColor: "var(--bg-sidebar)",
           borderColor: "var(--border-subtle)",

@@ -171,10 +171,11 @@ export function PlayerBar() {
     >
       {playbackError && (
         <div
-          className="absolute -top-9 left-1/2 z-30 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-t-lg border border-b-0 px-3 py-1 text-xs text-amber-300 shadow-sm"
+          className="absolute -top-9 left-1/2 z-30 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-t-lg border border-b-0 px-3 py-1 text-xs shadow-sm"
           style={{
             backgroundColor: "var(--bg-surface)",
-            borderColor: "rgba(251, 191, 36, 0.45)",
+            borderColor: "color-mix(in srgb, var(--status-warning) 45%, transparent)",
+            color: "var(--status-warning)",
           }}
         >
           <span className="truncate">{playbackError}</span>
@@ -204,8 +205,8 @@ export function PlayerBar() {
           <button
             type="button"
             onClick={() => void resumeLocalAfterRadio()}
-            className="rounded px-2 py-0.5 text-[11px] font-semibold text-white"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="rounded px-2 py-0.5 text-[11px] font-semibold"
+            style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
           >
             Resume
           </button>
@@ -221,7 +222,7 @@ export function PlayerBar() {
       )}
 
       {/* Left Zone: Cover + Title/Artist + Save Circle */}
-      <div className="flex w-[30%] min-w-[200px] items-center gap-3.5">
+      <div className="flex w-[30%] min-w-0 items-center gap-3.5">
         {radioActive && radioStation ? (
           <>
             <button
@@ -240,8 +241,8 @@ export function PlayerBar() {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span
-                  className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase text-white"
-                  style={{ backgroundColor: "var(--accent)" }}
+                  className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
                 >
                   {radioStreamState === "buffering" || radioStreamState === "connecting"
                     ? "Buffering..."
@@ -370,6 +371,8 @@ export function PlayerBar() {
             disabled={radioActive}
             onClick={() => void toggleShuffle()}
             title={radioActive ? "Shuffle disabled on live radio" : shuffleEnabled ? "Shuffle On (S)" : "Shuffle Off (S)"}
+            aria-label={shuffleEnabled ? "Disable shuffle" : "Enable shuffle"}
+            aria-pressed={!radioActive && shuffleEnabled}
             className="relative flex items-center justify-center p-1 transition-colors disabled:opacity-30"
             style={{
               color: !radioActive && shuffleEnabled ? "var(--accent)" : "var(--text-secondary)",
@@ -391,6 +394,7 @@ export function PlayerBar() {
             className="p-1 opacity-75 transition-opacity hover:opacity-100 disabled:opacity-30"
             style={{ color: "var(--text-primary)" }}
             title="Previous"
+            aria-label="Previous track"
           >
             <SkipBack className="h-4 w-4 fill-current" />
           </button>
@@ -402,9 +406,10 @@ export function PlayerBar() {
               className="flex h-8 w-8 items-center justify-center rounded-full transition-transform hover:scale-105 active:scale-95"
               style={{
                 backgroundColor: "var(--accent)",
-                color: "#fff",
+                color: "var(--accent-foreground)",
               }}
               title="Stop Radio Stream"
+              aria-label="Stop radio stream"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
             </button>
@@ -419,6 +424,7 @@ export function PlayerBar() {
                 color: "var(--bg-surface)",
               }}
               title={isPlaying ? "Pause (Space)" : "Play (Space)"}
+              aria-label={isPlaying ? "Pause" : "Play"}
             >
               {isPlaying ? (
                 <Pause className="h-4 w-4 fill-current" />
@@ -435,6 +441,7 @@ export function PlayerBar() {
             className="p-1 opacity-75 transition-opacity hover:opacity-100 disabled:opacity-30"
             style={{ color: "var(--text-primary)" }}
             title="Next"
+            aria-label="Next track"
           >
             <SkipForward className="h-4 w-4 fill-current" />
           </button>

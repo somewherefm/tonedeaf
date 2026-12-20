@@ -754,11 +754,9 @@ fn fill_output_f32(
         }
 
         let is_live = shared.live_mode.load(Ordering::Acquire);
-        if is_live && *live_rebuffering {
-            if consumer.slots() >= rebuffer_min {
-                *live_rebuffering = false;
-                shared.live_underrun.store(false, Ordering::Release);
-            }
+        if is_live && *live_rebuffering && consumer.slots() >= rebuffer_min {
+            *live_rebuffering = false;
+            shared.live_underrun.store(false, Ordering::Release);
         }
 
         let should_pull =

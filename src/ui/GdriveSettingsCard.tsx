@@ -13,8 +13,10 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { formatBytes } from "../core/format";
 import { useGdriveStore } from "../core/gdriveStore";
 import { useLibraryStore } from "../core/libraryStore";
+import { usePlayerStore } from "../core/playerStore";
 import { CustomSelect } from "./CustomControls";
 
 const CACHE_LIMIT_OPTIONS = [
@@ -26,19 +28,10 @@ const CACHE_LIMIT_OPTIONS = [
   { value: "0", label: "Unlimited" },
 ];
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(0)} KB`;
-  }
-  if (bytes < 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
 export function GdriveSettingsCard() {
   const folders = useLibraryStore((s) => s.folders);
   const removeFolder = useLibraryStore((s) => s.removeFolder);
+  const setActiveSection = usePlayerStore((s) => s.setActiveSection);
 
   const {
     status,
@@ -70,6 +63,7 @@ export function GdriveSettingsCard() {
   const [clientIdDraft, setClientIdDraft] = useState("");
   const [clientSecretDraft, setClientSecretDraft] = useState("");
   const [showGuide, setShowGuide] = useState(false);
+  const [showSetupDetails, setShowSetupDetails] = useState(false);
   const [removeFoldersOnDisconnect, setRemoveFoldersOnDisconnect] = useState(false);
 
   useEffect(() => {
@@ -83,6 +77,147 @@ export function GdriveSettingsCard() {
   }, [status?.client_id]);
 
   const gdriveFolders = folders.filter((f) => f.source_kind === "gdrive");
+  const cacheLimitBytes = status?.cache_limit_bytes ?? 5 * 1024 * 1024 * 1024;
+  const cacheLimitLabel = cacheLimitBytes === 0 ? "Unlimited" : formatBytes(cacheLimitBytes);
+  const setupForm = (
+    <div className="space-y-3">
+      <div
+        className="rounded-lg border"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setShowGuide((v) => !v)}
+          className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium"
+        >
+          <span>How to create your free personal Google Cloud Client ID (3 min)</span>
+          {showGuide ? (
+            <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 opacity-70" />
+          )}
+        </button>
+        {showGuide && (
+          <ol
+            className="list-decimal space-y-1.5 border-t px-7 py-2.5 text-[11px] leading-relaxed"
+            style={{
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            <li>Open Google Cloud Console and create a free project (e.g. tonedeaf-personal).</li>
+            <li>Enable the <strong>Google Drive API</strong> under APIs &amp; Services.</li>
+            <li>
+              Configure the OAuth Consent Screen (add your Gmail as a Test User, or choose
+              Internal if using Google Workspace).
+            </li>
+            <li>
+              Create Credentials &rarr; OAuth client ID &rarr; Application type:{" "}
+              <strong>Desktop app</strong>.
+            </li>
+            <li>Paste your Client ID (and Client Secret if provided) below and click Save.</li>
+          </ol>
+        )}
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-2">
+        <div>
+          <label
+            className="mb-1 block text-[11px] font-medium"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            Google Cloud Client ID
+          </label>
+          <input
+            type="text"
+            value={clientIdDraft}
+            onChange={(e) => setClientIdDraft(e.target.value)}
+            placeholder="123456789-abc....apps.googleusercontent.com"
+            className="w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs outline-none"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          />
+        </div>
+
+        <div>
+          <div className="mb-1 flex items-center justify-between">
+            <label
+              className="text-[11px] font-medium"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              Client Secret (required by Google)
+            </label>
+            {status?.has_client_secret && (
+              <span className="text-[10px]" style={{ color: "var(--accent)" }}>
+                Saved in Windows Credential Manager
+              </span>
+            )}
+          </div>
+          <input
+            type="password"
+            value={clientSecretDraft}
+            onChange={(e) => setClientSecretDraft(e.target.value)}
+            placeholder={status?.has_client_secret ? "•••••••• (stored)" : "GOCSPX-..."}
+            className="w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs outline-none"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <button
+          type="button"
+          disabled={savingCredentials}
+          onClick={async () => {
+            await saveCredentials(clientIdDraft, clientSecretDraft || undefined, false);
+            setClientSecretDraft("");
+          }}
+          className="rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)]"
+          style={{
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          {savingCredentials ? "Saving..." : "Save Credentials"}
+        </button>
+
+        {!status?.connected && (
+          <button
+            type="button"
+            disabled={!status?.client_id_configured || connecting}
+            onClick={() => void connect()}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-45"
+            style={{
+              backgroundColor: "var(--accent)",
+              color: "var(--accent-foreground)",
+            }}
+          >
+            {connecting ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Waiting for browser sign-in...
+              </>
+            ) : (
+              <>
+                <Cloud className="h-3.5 w-3.5" />
+                Connect Google Drive
+              </>
+            )}
+          </button>
+        )}
+      </div>
+    </div>
+  );
 
   return (
     <>
@@ -112,16 +247,17 @@ export function GdriveSettingsCard() {
         </div>
 
         <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-          Connect your own Google Cloud Desktop OAuth Client ID (read-only) to browse and stream
-          lossless music from your personal Google Drive without any external server.
+          Stream lossless music directly from your personal Google Drive (read-only) with no
+          external server required.
         </p>
 
         {error && (
           <div
-            className="flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs text-amber-400"
+            className="flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
             style={{
               backgroundColor: "var(--bg-canvas)",
-              borderColor: "var(--border-subtle)",
+              borderColor: "color-mix(in srgb, var(--status-warning) 45%, transparent)",
+              color: "var(--status-warning)",
             }}
           >
             <span>{error}</span>
@@ -133,194 +269,79 @@ export function GdriveSettingsCard() {
 
         {status?.session_expired && (
           <div
-            className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs text-amber-400"
+            className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs"
             style={{
               backgroundColor: "var(--bg-canvas)",
-              borderColor: "var(--border-subtle)",
+              borderColor: "color-mix(in srgb, var(--status-warning) 45%, transparent)",
+              color: "var(--status-warning)",
             }}
           >
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               <span>
-                Google Drive session expired (7-day Testing Mode limit). Click Reconnect to sign in
-                again.
+                Your Google Drive sign-in has expired. Click Reconnect to sign in again.
               </span>
             </div>
             <button
               type="button"
               disabled={connecting}
               onClick={() => void connect()}
-              className="shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold text-white"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold"
+              style={{
+                backgroundColor: "var(--accent)",
+                color: "var(--accent-foreground)",
+              }}
             >
               Reconnect
             </button>
           </div>
         )}
 
-        <div
-          className="rounded-lg border"
-          style={{
-            backgroundColor: "var(--bg-canvas)",
-            borderColor: "var(--border-subtle)",
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => setShowGuide((v) => !v)}
-            className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium"
-          >
-            <span>How to create your free personal Google Cloud Client ID (3 min)</span>
-            {showGuide ? (
-              <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 opacity-70" />
-            )}
-          </button>
-          {showGuide && (
-            <ol
-              className="list-decimal space-y-1.5 border-t px-7 py-2.5 text-[11px] leading-relaxed"
-              style={{
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-secondary)",
-              }}
-            >
-              <li>Open Google Cloud Console and create a free project (e.g. tonedeaf-personal).</li>
-              <li>Enable the <strong>Google Drive API</strong> under APIs &amp; Services.</li>
-              <li>
-                Configure the OAuth Consent Screen (add your Gmail as a Test User, or choose
-                Internal if using Google Workspace).
-              </li>
-              <li>
-                Create Credentials &rarr; OAuth client ID &rarr; Application type:{" "}
-                <strong>Desktop app</strong>.
-              </li>
-              <li>Paste your Client ID (and Client Secret if provided) below and click Save.</li>
-            </ol>
-          )}
-        </div>
-
-        <div className="space-y-2.5">
-          <div className="grid gap-2 sm:grid-cols-2">
-            <div>
-              <label
-                className="mb-1 block text-[11px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                Google Cloud Client ID
-              </label>
-              <input
-                type="text"
-                value={clientIdDraft}
-                onChange={(e) => setClientIdDraft(e.target.value)}
-                placeholder="123456789-abc....apps.googleusercontent.com"
-                className="w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs outline-none"
-                style={{
-                  backgroundColor: "var(--bg-canvas)",
-                  borderColor: "var(--border-subtle)",
-                  color: "var(--text-primary)",
-                }}
-              />
-            </div>
-
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label
-                  className="text-[11px] font-medium"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  Client Secret (required by Google)
-                </label>
-                {status?.has_client_secret && (
-                  <span className="text-[10px]" style={{ color: "var(--accent)" }}>
-                    Saved in Windows Credential Manager
-                  </span>
-                )}
-              </div>
-              <input
-                type="password"
-                value={clientSecretDraft}
-                onChange={(e) => setClientSecretDraft(e.target.value)}
-                placeholder={status?.has_client_secret ? "•••••••• (stored)" : "GOCSPX-..."}
-                className="w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs outline-none"
-                style={{
-                  backgroundColor: "var(--bg-canvas)",
-                  borderColor: "var(--border-subtle)",
-                  color: "var(--text-primary)",
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={savingCredentials}
-                onClick={async () => {
-                  await saveCredentials(clientIdDraft, clientSecretDraft || undefined, false);
-                  setClientSecretDraft("");
-                }}
-                className="rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)]"
-                style={{
-                  backgroundColor: "var(--bg-canvas)",
-                  borderColor: "var(--border-subtle)",
-                }}
-              >
-                {savingCredentials ? "Saving..." : "Save Credentials"}
-              </button>
-
-              {!status?.connected ? (
+        {status?.connected ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={!status?.client_id_configured || connecting}
-                  onClick={() => void connect()}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
-                  style={{ backgroundColor: "var(--accent)" }}
+                  onClick={() => void openFolderBrowser()}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                  style={{
+                    backgroundColor: "var(--accent)",
+                    color: "var(--accent-foreground)",
+                  }}
                 >
-                  {connecting ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Waiting for browser sign-in...
-                    </>
-                  ) : (
-                    <>
-                      <Cloud className="h-3.5 w-3.5" />
-                      Connect Google Drive
-                    </>
-                  )}
+                  <FolderPlus className="h-3.5 w-3.5" />
+                  Browse &amp; Add Drive Folder...
                 </button>
-              ) : (
-                <>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection("gdrive")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)]"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <Cloud className="h-3.5 w-3.5" />
+                  Open Google Drive
+                </button>
+                {gdriveFolders.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => void openFolderBrowser()}
-                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
-                    style={{ backgroundColor: "var(--accent)" }}
+                    disabled={syncing}
+                    onClick={() => void syncNow(false)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
                   >
-                    <FolderPlus className="h-3.5 w-3.5" />
-                    Browse &amp; Add Drive Folder...
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+                    {syncing ? "Syncing..." : "Sync Drive Now"}
                   </button>
-                  {gdriveFolders.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={syncing}
-                      onClick={() => void syncNow(false)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
-                      style={{
-                        backgroundColor: "var(--bg-canvas)",
-                        borderColor: "var(--border-subtle)",
-                      }}
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-                      {syncing ? "Syncing..." : "Sync Drive Now"}
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
+                )}
+              </div>
 
-            {status?.connected && (
               <div className="flex items-center gap-3">
                 <label
                   className="flex cursor-pointer items-center gap-1.5 text-[11px]"
@@ -346,9 +367,41 @@ export function GdriveSettingsCard() {
                   Disconnect
                 </button>
               </div>
-            )}
+            </div>
+
+            <div
+              className="rounded-lg border"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setShowSetupDetails((v) => !v)}
+                className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <span>Setup details</span>
+                {showSetupDetails ? (
+                  <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 opacity-70" />
+                )}
+              </button>
+              {showSetupDetails && (
+                <div
+                  className="border-t p-3"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  {setupForm}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        ) : (
+          setupForm
+        )}
 
         {gdriveFolders.length > 0 && (
           <div className="space-y-1.5 border-t pt-3" style={{ borderColor: "var(--border-subtle)" }}>
@@ -386,20 +439,22 @@ export function GdriveSettingsCard() {
             <div className="flex items-center gap-2">
               <HardDrive className="h-3.5 w-3.5 opacity-70" />
               <div>
-                <span className="font-medium">Rolling Cloud Audio Cache</span>
+                <span className="font-medium">Offline Storage</span>
                 <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                  Used: {formatBytes(status?.cache_bytes_used ?? 0)} (Pinned:{" "}
-                  {formatBytes(status?.cache_pinned_bytes ?? 0)})
+                  Used: {formatBytes(status?.cache_bytes_used ?? 0)} of {cacheLimitLabel}
+                  {(status?.cache_pinned_bytes ?? 0) > 0
+                    ? ` (${formatBytes(status?.cache_pinned_bytes ?? 0)} saved offline)`
+                    : ""}
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="w-44">
                 <CustomSelect
-                  value={String(status?.cache_limit_bytes ?? 5 * 1024 * 1024 * 1024)}
+                  value={String(cacheLimitBytes)}
                   options={CACHE_LIMIT_OPTIONS}
                   onChange={(val) => void setCacheLimit(Number(val))}
-                  ariaLabel="Rolling cloud audio cache limit"
+                  ariaLabel="Offline storage limit"
                 />
               </div>
               <button
@@ -423,10 +478,11 @@ export function GdriveSettingsCard() {
                   type="button"
                   disabled={clearingCache}
                   onClick={() => void clearCache(true)}
-                  className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-amber-400 hover:bg-[var(--bg-surface-hover)] disabled:opacity-45"
+                  className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)] disabled:opacity-45"
                   style={{
                     backgroundColor: "var(--bg-canvas)",
                     borderColor: "var(--border-subtle)",
+                    color: "var(--status-warning)",
                   }}
                 >
                   Clear All (incl. pinned)
@@ -558,8 +614,11 @@ export function GdriveSettingsCard() {
                 <button
                   type="button"
                   onClick={() => void selectCurrentFolder()}
-                  className="rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
-                  style={{ backgroundColor: "var(--accent)" }}
+                  className="rounded-lg px-3 py-1.5 text-xs font-semibold"
+                  style={{
+                    backgroundColor: "var(--accent)",
+                    color: "var(--accent-foreground)",
+                  }}
                 >
                   Add This Folder
                 </button>

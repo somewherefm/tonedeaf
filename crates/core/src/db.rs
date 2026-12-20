@@ -1513,10 +1513,10 @@ pub fn purge_expired_missing_tracks(conn: &Connection, older_than_secs: i64) -> 
 pub fn get_tracks_by_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<LibraryTrack>, CoreError> {
     let mut map = HashMap::with_capacity(ids.len());
     for &id in ids {
-        if !map.contains_key(&id) {
+        if let std::collections::hash_map::Entry::Vacant(e) = map.entry(id) {
             if let Some(t) = get_track_by_id(conn, id)? {
                 if !is_track_missing(conn, id)? {
-                    map.insert(id, t);
+                    e.insert(t);
                 }
             }
         }

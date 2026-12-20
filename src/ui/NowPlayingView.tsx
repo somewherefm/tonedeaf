@@ -253,7 +253,7 @@ export function NowPlayingView() {
 
       {/* Top floating frosted pills */}
       <div className="pointer-events-none fixed top-4 right-5 left-5 z-20 flex items-center justify-between">
-        <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-white/15 bg-white/10 p-1 backdrop-blur-md shadow-lg">
+        <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-white/15 bg-black/40 p-1 backdrop-blur-sm shadow-lg">
           <button
             type="button"
             onClick={toggleNowPlaying}
@@ -273,7 +273,7 @@ export function NowPlayingView() {
         </div>
 
         <div
-          className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 backdrop-blur-md shadow-lg"
+          className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/15 bg-black/40 px-2.5 py-1 backdrop-blur-sm shadow-lg"
           onWheel={(e) => {
             e.preventDefault();
             const step = e.shiftKey ? 0.01 : 0.02;
@@ -397,7 +397,7 @@ export function NowPlayingView() {
                 <button
                   type="button"
                   onClick={() => void toggleFavourite(syncedTrack.id)}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white/85 backdrop-blur-md transition-colors hover:bg-white/20 hover:text-white"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-black/35 text-white/85 transition-colors hover:bg-white/20 hover:text-white"
                   title="Toggle Favourite"
                 >
                   <Heart
@@ -411,7 +411,7 @@ export function NowPlayingView() {
                   <button
                     type="button"
                     onClick={() => openTrackEditor(syncedTrack)}
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white/85 backdrop-blur-md transition-colors hover:bg-white/20 hover:text-white"
+                    className="flex h-8 w-8 items-center justify-center rounded-full bg-black/35 text-white/85 transition-colors hover:bg-white/20 hover:text-white"
                     title="Edit Track Metadata"
                   >
                     <MoreHorizontal className="h-4 w-4" />
@@ -544,7 +544,7 @@ export function NowPlayingView() {
                   <button
                     type="button"
                     onClick={() => void handleManualRetryFetch()}
-                    className="rounded-full border border-white/20 bg-white/10 px-4 py-1.5 text-xs font-semibold text-white/90 backdrop-blur-md transition-colors hover:bg-white/20"
+                    className="rounded-full border border-white/20 bg-black/35 px-4 py-1.5 text-xs font-semibold text-white/90 transition-colors hover:bg-white/20"
                   >
                     Search LRCLIB
                   </button>
@@ -598,7 +598,7 @@ export function NowPlayingView() {
       {/* Bottom-right floating frosted pill */}
       <div className="pointer-events-none fixed right-5 bottom-4 z-20 flex flex-col items-end gap-2">
         {showSyncControls && lyrics?.synced && (
-          <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-medium tabular-nums backdrop-blur-md shadow-lg">
+          <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-white/15 bg-black/40 px-2.5 py-1 text-[11px] font-medium tabular-nums backdrop-blur-sm shadow-lg">
             <span className="mr-1 text-white/60">Sync</span>
             <button
               type="button"
@@ -626,7 +626,7 @@ export function NowPlayingView() {
           </div>
         )}
 
-        <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-white/15 bg-white/10 p-1 backdrop-blur-md shadow-lg">
+        <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-white/15 bg-black/40 p-1 backdrop-blur-sm shadow-lg">
           {lyrics?.synced && (
             <button
               type="button"

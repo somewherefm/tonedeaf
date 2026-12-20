@@ -37,6 +37,7 @@ export type EditorTarget =
 
 interface LibraryState {
   initialized: boolean;
+  appVersion: string;
   coverDir: string;
   autoRescanOnLaunch: boolean;
   autoWatchFolders: boolean;
@@ -147,6 +148,7 @@ export function getCoverUrl(coverDir: string, hash: string | null, size: 300 | 8
 
 export const useLibraryStore = create<LibraryState>((set, get) => ({
   initialized: false,
+  appVersion: "",
   coverDir: "",
   autoRescanOnLaunch: true,
   autoWatchFolders: true,
@@ -186,8 +188,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       await listen<ScanProgress>("library:scan_progress", (event) => {
         set({ scanning: true, scanProgress: event.payload });
       });
-      await listen<ScanSummary>("library:updated", async (event) => {
-        set({ scanning: false, scanProgress: null, lastScanSummary: event.payload });
+      await listen<ScanSummary | null>("library:updated", async (event) => {
+        const payload = event.payload;
+        if (payload && typeof payload === "object") {
+          set({ scanning: false, scanProgress: null, lastScanSummary: payload });
+        } else {
+          set({ scanning: false, scanProgress: null });
+        }
         const curAlbumId = get().selectedAlbum?.album.id ?? null;
         const curArtistId = get().selectedArtistId;
         const curPlaylistId = get().selectedPlaylist?.playlist.id ?? null;
@@ -229,6 +236,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
     set({
       initialized: true,
+      appVersion: info.version,
       coverDir: info.cover_dir,
       autoRescanOnLaunch: info.auto_rescan_on_launch,
       autoWatchFolders: info.auto_watch_folders,

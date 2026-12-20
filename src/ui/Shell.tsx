@@ -1,5 +1,6 @@
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { useEffect, useRef } from "react";
+import { useGdriveStore } from "../core/gdriveStore";
 import { useLibraryStore } from "../core/libraryStore";
 import { useNavigationStore } from "../core/navigationStore";
 import { usePlayerStore } from "../core/playerStore";
@@ -21,6 +22,7 @@ export function Shell() {
   const initSkins = useSkinStore((s) => s.initSkins);
   const initPlugins = usePluginStore((s) => s.initPlugins);
   const initRadio = useRadioStore((s) => s.initRadio);
+  const initGdrive = useGdriveStore((s) => s.initGdrive);
   const activeSkinId = useSkinStore((s) => s.activeSkinId);
   const activeLayout = useSkinStore((s) => s.activeLayout);
   const activeSchemeModes = useSkinStore((s) => s.activeSchemeModes);
@@ -47,7 +49,12 @@ export function Shell() {
     const timer = window.setTimeout(() => {
       useNavigationStore.getState().record({
         section: activeSection,
-        albumId: activeSection === "albums" ? selectedAlbumId : null,
+        albumId:
+          activeSection === "albums" ||
+          activeSection === "recent" ||
+          activeSection === "gdrive"
+            ? selectedAlbumId
+            : null,
         artistId: activeSection === "artists" ? selectedArtistId : null,
         playlistId: activeSection === "playlists" ? selectedPlaylistId : null,
         searchQuery,
@@ -61,9 +68,10 @@ export function Shell() {
     void initSkins();
     void initPlugins();
     void initRadio();
+    void initGdrive();
     void initLibrary();
     void initPlayback();
-  }, [initTheme, initSkins, initPlugins, initRadio, initLibrary, initPlayback]);
+  }, [initTheme, initSkins, initPlugins, initRadio, initGdrive, initLibrary, initPlayback]);
 
   useEffect(() => {
     void loadAlbumAccent(currentAlbumId);
@@ -125,6 +133,9 @@ export function Shell() {
         e.preventDefault();
         state.toggleNowPlaying();
       } else if (e.code === "Space") {
+        if (e.defaultPrevented || target?.closest('button, [role="button"]')) {
+          return;
+        }
         if (useRadioStore.getState().active) {
           e.preventDefault();
           void useRadioStore.getState().stopRadio();

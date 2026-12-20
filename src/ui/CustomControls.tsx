@@ -112,7 +112,7 @@ export function Slider({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         onKeyDown={handleKeyDown}
-        className={`group relative flex h-24 w-5 cursor-pointer touch-none select-none items-center justify-center outline-none ${
+        className={`group relative flex h-24 w-5 cursor-pointer touch-none select-none items-center justify-center rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2 ${
           disabled ? "opacity-45 cursor-not-allowed" : ""
         } ${className}`}
       >
@@ -158,7 +158,7 @@ export function Slider({
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
       onKeyDown={handleKeyDown}
-      className={`group relative flex h-5 w-full cursor-pointer touch-none select-none items-center outline-none ${
+      className={`group relative flex h-5 w-full cursor-pointer touch-none select-none items-center rounded-sm focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2 ${
         disabled ? "opacity-45 cursor-not-allowed" : ""
       } ${className}`}
     >

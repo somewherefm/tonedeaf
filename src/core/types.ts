@@ -192,6 +192,8 @@ export interface GdrivePinProgress {
   completed: number;
   total: number;
   label: string;
+  album_id?: number | null;
+  track_id?: number | null;
 }
 
 export type TrackSummary = LibraryTrack;

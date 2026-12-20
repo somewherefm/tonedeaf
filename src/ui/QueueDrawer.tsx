@@ -467,7 +467,7 @@ export function QueueDrawer() {
                               onPointerUp={handleGripPointerUp}
                               onPointerCancel={handleGripPointerUp}
                               onClick={(e) => e.stopPropagation()}
-                              className="shrink-0 cursor-grab touch-none rounded p-0.5 opacity-35 transition-opacity group-hover:opacity-85 active:cursor-grabbing"
+                              className="flex h-6 w-6 shrink-0 cursor-grab touch-none items-center justify-center rounded opacity-35 transition-opacity group-hover:opacity-85 active:cursor-grabbing"
                               style={{ color: "var(--text-secondary)" }}
                               title="Drag to reorder"
                             >
@@ -493,8 +493,9 @@ export function QueueDrawer() {
                                 e.stopPropagation();
                                 void queueRemove(activePos);
                               }}
-                              className="hidden shrink-0 rounded p-1 opacity-70 hover:opacity-100 group-hover:inline-flex"
+                              className="hidden h-6 w-6 shrink-0 items-center justify-center rounded opacity-70 hover:opacity-100 group-hover:inline-flex"
                               title="Remove"
+                              aria-label={`Remove ${track.title} from queue`}
                             >
                               <X className="h-3 w-3" />
                             </button>

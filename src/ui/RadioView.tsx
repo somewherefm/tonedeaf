@@ -121,7 +121,7 @@ export function RadioView() {
               className="rounded-md px-3 py-1.5 capitalize transition-colors"
               style={{
                 backgroundColor: tab === t ? "var(--accent)" : "transparent",
-                color: tab === t ? "#fff" : "var(--text-secondary)",
+                color: tab === t ? "var(--accent-foreground)" : "var(--text-secondary)",
               }}
             >
               {t === "favourites"
@@ -151,8 +151,8 @@ export function RadioView() {
           <button
             type="button"
             onClick={() => setActiveSection("settings")}
-            className="shrink-0 rounded-lg px-3 py-1 font-semibold text-white"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="shrink-0 rounded-lg px-3 py-1 font-semibold"
+            style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
           >
             Open Settings
           </button>
@@ -163,9 +163,9 @@ export function RadioView() {
         <div
           className="mb-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs"
           style={{
-            borderColor: "rgba(239, 68, 68, 0.45)",
-            backgroundColor: "rgba(239, 68, 68, 0.1)",
-            color: "#ef4444",
+            borderColor: "color-mix(in srgb, var(--status-error) 45%, transparent)",
+            backgroundColor: "color-mix(in srgb, var(--status-error) 12%, transparent)",
+            color: "var(--status-error)",
           }}
         >
           <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -201,8 +201,8 @@ export function RadioView() {
             <button
               type="submit"
               disabled={searching || offlineMode}
-              className="rounded-lg px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="rounded-lg px-4 py-1.5 text-xs font-semibold disabled:opacity-40"
+              style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
             >
               {searching ? "Searching..." : "Search"}
             </button>
@@ -275,8 +275,8 @@ export function RadioView() {
                       onClick={() =>
                         isCurrent ? void stopRadio() : void playStation(stn)
                       }
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
-                      style={{ backgroundColor: "var(--accent)" }}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full disabled:opacity-40"
+                      style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
                       title={isCurrent ? "Stop stream" : "Play station"}
                     >
                       {isCurrent ? (
@@ -291,8 +291,8 @@ export function RadioView() {
                         <span className="truncate text-sm font-medium">{stn.name}</span>
                         {isCurrent && (
                           <span
-                            className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase text-white"
-                            style={{ backgroundColor: "var(--accent)" }}
+                            className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase"
+                            style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
                           >
                             {streamState === "buffering" || streamState === "connecting"
                               ? "Buffering..."
@@ -370,8 +370,8 @@ export function RadioView() {
                     onClick={() =>
                       isCurrent ? void stopRadio() : void playStation(stn)
                     }
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
-                    style={{ backgroundColor: "var(--accent)" }}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full disabled:opacity-40"
+                    style={{ backgroundColor: "var(--accent)", color: "var(--accent-foreground)" }}
                   >
                     {isCurrent ? (
                       <Square className="h-3.5 w-3.5 fill-current" />
