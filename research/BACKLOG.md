@@ -5,7 +5,12 @@
 ## Feature Ideas (from Inspirations)
 - [ ] **Non-destructive Track Clips / Cut** *(inspired by Mixtape)*: Waveform range editor with **Keep** (play only selected range) and **Cut** (skip selected range during playback), **Preview**, and a dedicated **Clips** tab stored in SQLite without modifying original audio files.
 - [x] **CD Shelf & Spinning CD / Visualizer Modes** *(inspired by CDPlayer)*: Installable `.tdplugin` (`cd-experience`) published on `somewherefm/tonedeaf-marketplace` — `Grid | CD Shelf` view toggle in *Albums* (wooden shelves, A–Z dividers, shrink-wrapped unplayed albums, jewel-case overlay) plus Spinning CD (with flip-to-data-side) and album-colored bar visualizer in Fullscreen Now Playing.
-- [ ] **CD Shelf & Visualizer Visual Polish Pass:** Visually refine the CD Shelf (shelves, spine typography/colors, jewel-case lighting), Spinning CD, and Visualizer modes.
+- [ ] **CD Shelf & Visualizer Visual Polish Pass (`cd-experience` frontend):**
+  - *CD Shelf spines:* extract dominant color/gradient from each album cover instead of hash palettes, add tiny spine cover thumbnails, and refine rotated title/artist typography, spacing, and contrast.
+  - *Shelves & dividers:* richer wood grain, bevel depth, ambient contact shadows under spines, and tactile A–Z tab dividers / quick-jump bar styling.
+  - *Jewel-case modal:* sharper polycarbonate edge highlights, molded spine tray ridges, realistic cellophane/plastic glare, smoother CD slide-out hover animation, and cleaner metadata/action layout.
+  - *Spinning CD:* crisper printed label edge & clear center clamping hub realism, smoother play/pause inertia, and more authentic iridescent data-side diffraction + optical laser track highlight.
+  - *Bar visualizer:* refine bar geometry, spacing, glow/gradient blending with album artwork, smoother peak-cap decay, and optional style tweaks (e.g. mirrored / rounded / slim).
 - [ ] **DJ Transition Editor / AutoMix** *(inspired by Mochy)*: Visual transition editor between consecutive tracks with overlapping waveforms, BPM detection & Beat-Match toggle (WSOLA), synced lyrics at the splice point, draggable **Mix** & **HPF** automation curves, presets, preview, and per-playlist saved transitions.
 
 ## Audiophile & IEM Features (Poweramp-inspired)
