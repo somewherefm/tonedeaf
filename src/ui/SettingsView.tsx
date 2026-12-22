@@ -11,6 +11,7 @@ import {
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Store,
   Trash2,
   Volume2,
   Wifi,
@@ -33,6 +34,7 @@ import type {
 import { CustomSelect, Slider } from "./CustomControls";
 import { EqualizerPanel } from "./EqualizerPanel";
 import { GdriveSettingsCard } from "./GdriveSettingsCard";
+import { MarketplacePanel } from "./MarketplacePanel";
 
 type SettingsCategory =
   | "library"
@@ -40,6 +42,7 @@ type SettingsCategory =
   | "equalizer"
   | "appearance"
   | "plugins"
+  | "marketplace"
   | "network"
   | "about";
 
@@ -53,6 +56,7 @@ const CATEGORIES: {
   { id: "equalizer", label: "Equalizer", icon: SlidersHorizontal },
   { id: "appearance", label: "Appearance", icon: Palette },
   { id: "plugins", label: "Add-ons", icon: Puzzle },
+  { id: "marketplace", label: "Marketplace", icon: Store },
   { id: "network", label: "Privacy & Offline", icon: Wifi },
   { id: "about", label: "About & Shortcuts", icon: Info },
 ];
@@ -1220,6 +1224,8 @@ export function SettingsView() {
             </>
           )}
 
+          {activeCategory === "marketplace" && <MarketplacePanel />}
+
           {activeCategory === "network" && (
             <>
               <div>
@@ -1240,8 +1246,9 @@ export function SettingsView() {
                   <div>
                     <span className="text-sm font-semibold">Offline Mode</span>
                     <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                      Blocks all outbound requests (MusicBrainz, LRCLIB, Online Radio, and Google
-                      Drive streaming) and stops any active radio stream cleanly.
+                      Blocks all network features including Online Radio, Google Drive
+                      streaming, Marketplace, lyrics lookup, and song info lookup, and stops
+                      any active radio stream cleanly.
                     </p>
                   </div>
                   <ToggleSwitch

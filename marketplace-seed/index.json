@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-22T00:00:00Z",
+  "items": [
+    {
+      "id": "solarized-tui",
+      "name": "Solarized TUI",
+      "author": "tonedeaf",
+      "version": "1.0.0",
+      "description": "External .tdskin pack targeting the TUI structural layout with paired Solarized Dark & Light schemes.",
+      "type": "skin",
+      "download_url": "https://github.com/somewherefm/tonedeaf-marketplace/releases/download/solarized-tui-v1.0.0/solarized-tui.tdskin",
+      "sha256": "405c34fcc88c53aa50ac33ab88bad6da3754590791ff41a64a75a345e818a641",
+      "size": 1220,
+      "min_app_version": "1.2.0",
+      "api_version": 1,
+      "base_layout": "tui",
+      "tags": ["tui", "solarized", "light", "dark"],
+      "repo_url": "https://github.com/somewherefm/tonedeaf-marketplace"
+    }
+  ]
+}

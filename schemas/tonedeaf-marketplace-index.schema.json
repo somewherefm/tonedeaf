@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/somewherefm/tonedeaf/blob/main/schemas/tonedeaf-marketplace-index.schema.json",
+  "title": "tonedeaf Marketplace Index",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "updated_at", "items"],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "updated_at": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "items": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/marketplaceEntry" }
+    }
+  },
+  "$defs": {
+    "marketplaceEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "author",
+        "version",
+        "description",
+        "type",
+        "download_url",
+        "sha256",
+        "size",
+        "min_app_version",
+        "api_version"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,47}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "type": {
+          "type": "string",
+          "enum": ["skin", "plugin", "snippet"]
+        },
+        "download_url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8388608
+        },
+        "min_app_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "api_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "base_layout": {
+          "type": "string",
+          "enum": ["clean", "tui"]
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "repo_url": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    }
+  }
+}
