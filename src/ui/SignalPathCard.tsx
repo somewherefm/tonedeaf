@@ -139,10 +139,14 @@ export function SignalPathCard() {
           style={{
             backgroundColor: "var(--bg-surface)",
             borderColor: "var(--border-subtle)",
-            color: sp?.resampled ? "var(--status-warning)" : "var(--status-success)",
+            color: !sp
+              ? "var(--text-secondary)"
+              : sp.resampled
+                ? "var(--status-warning)"
+                : "var(--status-success)",
           }}
         >
-          {dspParts.length > 0 ? dspParts.join(" · ") : "DSP idle"}
+          {!sp ? "No active stream" : dspParts.length > 0 ? dspParts.join(" · ") : "DSP idle"}
         </span>
         <ArrowRight className="h-3 w-3 shrink-0" style={{ color: "var(--text-secondary)" }} />
         <span

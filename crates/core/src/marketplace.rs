@@ -215,9 +215,13 @@ pub fn validate_index(index: &MarketplaceIndex, allow_loopback: bool) -> Result<
         }
         validate_https_url(&entry.download_url, allow_loopback)?;
         validate_sha256_hex(&entry.sha256)?;
-        if entry.size == 0 || entry.size > MAX_MARKETPLACE_ASSET_BYTES as u64 {
+        let max_size = match entry.item_type {
+            MarketplaceItemType::Plugin => MAX_PLUGIN_TOTAL_BYTES as u64,
+            MarketplaceItemType::Skin | MarketplaceItemType::Snippet => MAX_MARKETPLACE_ASSET_BYTES as u64,
+        };
+        if entry.size == 0 || entry.size > max_size {
             return Err(CoreError::Storage(format!(
-                "Marketplace entry '{}' has invalid size {} (must be 1..={MAX_MARKETPLACE_ASSET_BYTES}).",
+                "Marketplace entry '{}' has invalid size {} (must be 1..={max_size}).",
                 entry.id, entry.size
             )));
         }
@@ -311,9 +315,23 @@ pub fn parse_github_repo_url(raw: &str) -> Result<(String, String), CoreError> {
     Ok((owner.to_string(), repo.to_string()))
 }
 
-fn build_http_client(app_version: &str, timeout: Duration) -> Result<reqwest::blocking::Client, CoreError> {
+fn build_http_client(
+    app_version: &str,
+    timeout: Duration,
+    allow_loopback: bool,
+) -> Result<reqwest::blocking::Client, CoreError> {
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        let url_str = attempt.url().as_str();
+        if validate_https_url(url_str, allow_loopback).is_err() {
+            return attempt.error("redirect blocked: target must use HTTPS");
+        }
+        attempt.follow()
+    });
     reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
+        .redirect(policy)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(timeout)
         .user_agent(format!("tonedeaf/{app_version}"))
@@ -506,7 +524,7 @@ pub fn fetch_marketplace_catalog(
         Err(e) => return fallback_from_cache(e.to_string()),
     };
 
-    let client = match build_http_client(app_version, INDEX_TIMEOUT) {
+    let client = match build_http_client(app_version, INDEX_TIMEOUT, allow_loopback) {
         Ok(c) => c,
         Err(e) => return fallback_from_cache(e.to_string()),
     };
@@ -660,7 +678,7 @@ pub fn download_and_verify_marketplace_skin(
     }
 
     let host = governor.authorize_url(None, &entry.download_url, "marketplace download")?;
-    let client = build_http_client(app_version, DOWNLOAD_TIMEOUT)?;
+    let client = build_http_client(app_version, DOWNLOAD_TIMEOUT, allow_loopback)?;
     let resp = client
         .get(&entry.download_url)
         .send()
@@ -708,6 +726,22 @@ pub fn download_and_verify_marketplace_skin(
             entry.id, record.manifest.id
         )));
     }
+    if record.manifest.version != entry.version {
+        let _ = fs::remove_file(&staged_file);
+        return Err(CoreError::Storage(format!(
+            "Marketplace entry version '{}' does not match skin manifest version '{}'.",
+            entry.version, record.manifest.version
+        )));
+    }
+    if let Some(ref expected_layout) = entry.base_layout {
+        if record.manifest.base_layout != *expected_layout {
+            let _ = fs::remove_file(&staged_file);
+            return Err(CoreError::Storage(format!(
+                "Marketplace entry base_layout '{}' does not match skin manifest base_layout '{}'.",
+                expected_layout, record.manifest.base_layout
+            )));
+        }
+    }
 
     Ok((record, staged_file))
 }
@@ -742,13 +776,17 @@ pub fn download_and_verify_marketplace_plugin(
             entry.name, entry.min_app_version
         )));
     }
-    if let Some(ref module) = entry.module {
-        if !KNOWN_PLUGIN_MODULES.contains(&module.as_str()) {
-            return Err(CoreError::Storage(format!(
-                "Plugin '{}' uses unsupported module '{module}'.",
-                entry.name
-            )));
-        }
+    let Some(expected_module) = entry.module.as_deref() else {
+        return Err(CoreError::Storage(format!(
+            "Plugin '{}' is missing required module metadata.",
+            entry.name
+        )));
+    };
+    if !KNOWN_PLUGIN_MODULES.contains(&expected_module) {
+        return Err(CoreError::Storage(format!(
+            "Plugin '{}' uses unsupported module '{expected_module}'.",
+            entry.name
+        )));
     }
     validate_https_url(&entry.download_url, allow_loopback)?;
     let expected_sha = validate_sha256_hex(&entry.sha256)?;
@@ -760,7 +798,7 @@ pub fn download_and_verify_marketplace_plugin(
     }
 
     let host = governor.authorize_url(None, &entry.download_url, "marketplace download")?;
-    let client = build_http_client(app_version, DOWNLOAD_TIMEOUT)?;
+    let client = build_http_client(app_version, DOWNLOAD_TIMEOUT, allow_loopback)?;
     let resp = client.get(&entry.download_url).send().map_err(|e| {
         CoreError::Storage(format!("Failed downloading plugin '{}': {e}", entry.name))
     })?;
@@ -807,6 +845,20 @@ pub fn download_and_verify_marketplace_plugin(
             entry.id, record.manifest.id
         )));
     }
+    if record.manifest.module != expected_module {
+        let _ = fs::remove_file(&staged_file);
+        return Err(CoreError::Storage(format!(
+            "Marketplace entry module '{}' does not match plugin manifest module '{}'.",
+            expected_module, record.manifest.module
+        )));
+    }
+    if record.manifest.version != entry.version {
+        let _ = fs::remove_file(&staged_file);
+        return Err(CoreError::Storage(format!(
+            "Marketplace entry version '{}' does not match plugin manifest version '{}'.",
+            entry.version, record.manifest.version
+        )));
+    }
 
     Ok((record, staged_file))
 }
@@ -827,7 +879,7 @@ pub fn resolve_github_repo_skin(
     validate_https_url(&release_url, allow_loopback)?;
 
     let api_host = governor.authorize_url(None, &release_url, "marketplace github lookup")?;
-    let client = build_http_client(app_version, INDEX_TIMEOUT)?;
+    let client = build_http_client(app_version, INDEX_TIMEOUT, allow_loopback)?;
     let resp = client
         .get(&release_url)
         .header("Accept", "application/vnd.github+json")
@@ -874,7 +926,7 @@ pub fn resolve_github_repo_skin(
 
     let dl_host =
         governor.authorize_url(None, &asset.browser_download_url, "marketplace github download")?;
-    let dl_client = build_http_client(app_version, DOWNLOAD_TIMEOUT)?;
+    let dl_client = build_http_client(app_version, DOWNLOAD_TIMEOUT, allow_loopback)?;
     let dl_resp = dl_client
         .get(&asset.browser_download_url)
         .send()

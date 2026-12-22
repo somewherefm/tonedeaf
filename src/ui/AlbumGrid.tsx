@@ -179,7 +179,14 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
     mode === "recent" ? "Recently Added" : mode === "gdrive" ? "Google Drive" : "Albums";
 
   return (
-    <div ref={parentRef} className="h-full overflow-y-auto px-8 py-6">
+    <div
+      ref={parentRef}
+      className={
+        effectiveViewMode === "shelf"
+          ? "flex h-full flex-col overflow-hidden px-8 py-6"
+          : "h-full overflow-y-auto px-8 py-6"
+      }
+    >
       <div
         ref={headerRef}
         className="flex flex-wrap items-center justify-between gap-3 pb-5"
@@ -360,7 +367,7 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
         <Suspense
           fallback={
             <div
-              className="flex h-[calc(100vh-195px)] min-h-[420px] items-center justify-center rounded-xl border text-xs"
+              className="flex h-full min-h-[320px] flex-1 items-center justify-center rounded-xl border text-xs"
               style={{
                 backgroundColor: "var(--bg-surface)",
                 borderColor: "var(--border-subtle)",
@@ -407,6 +414,7 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
                   <button
                     key={album.id}
                     type="button"
+                    data-album-card="true"
                     onClick={() => void openAlbum(album.id)}
                     onContextMenu={(e) => openAlbumMenu(e, album.id, album.title)}
                     className="group rounded-lg text-left focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2"

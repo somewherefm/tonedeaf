@@ -129,7 +129,7 @@ export function Shell() {
       } else if (ctrlOrMeta && e.code === "ArrowLeft" && state.currentTrack) {
         e.preventDefault();
         void state.playPrev();
-      } else if (e.code === "Escape" && state.nowPlayingOpen) {
+      } else if (e.code === "Escape" && !e.defaultPrevented && state.nowPlayingOpen) {
         e.preventDefault();
         state.toggleNowPlaying();
       } else if (e.code === "Space") {
@@ -143,10 +143,10 @@ export function Shell() {
           e.preventDefault();
           void state.togglePlayPause();
         }
-      } else if (e.code === "ArrowRight" && !ctrlOrMeta && !e.altKey && state.currentTrack) {
+      } else if (e.code === "ArrowRight" && !e.defaultPrevented && !ctrlOrMeta && !e.altKey && state.currentTrack) {
         e.preventDefault();
         void state.seekMs(state.positionMs + 5000);
-      } else if (e.code === "ArrowLeft" && !ctrlOrMeta && !e.altKey && state.currentTrack) {
+      } else if (e.code === "ArrowLeft" && !e.defaultPrevented && !ctrlOrMeta && !e.altKey && state.currentTrack) {
         e.preventDefault();
         void state.seekMs(Math.max(0, state.positionMs - 5000));
       } else if (e.code === "ArrowUp" && !ctrlOrMeta && !e.altKey) {
@@ -196,7 +196,7 @@ export function Shell() {
         activeSchemeModes.length === 1 && activeSchemeModes[0] === "dark";
       root.dataset.transitions = "suspended";
       root.dataset.mode = darkOnly ? "dark" : resolveEffectiveMode(mode);
-      root.dataset.palette = palette;
+      root.dataset.palette = activeSkinId === "clean" ? palette : "clean";
       root.dataset.skin = activeSkinId;
       root.dataset.layout = activeLayout;
       root.dataset.tuiCover = String(activeParams.cover ?? "off");

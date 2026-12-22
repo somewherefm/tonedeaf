@@ -655,6 +655,17 @@ export const BOOKLET_FRAG = `
   }
 `;
 
+export const CASE_OUTPUT_FRAG = `
+  uniform sampler2D uTex;
+  varying vec2 vUv;
+  void main() {
+    vec4 t = texture2D(uTex, vUv);
+    gl_FragColor = vec4(t.rgb, clamp(t.a, 0.0, 1.0));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
 // Shelf output: tone-map the linear HDR frame for the screen with the renderer's own settings.
 export const OUTPUT_FRAG = `
   uniform sampler2D uTex;

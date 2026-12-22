@@ -410,7 +410,7 @@ export function NowPlayingView() {
               mode={effectiveStageMode}
               track={syncedTrack ?? null}
               isPlaying={isPlaying}
-              positionMs={effectivePos}
+              positionMs={effectiveStageMode === "cd" ? effectivePos : 0}
               durationMs={durationMs}
             />
           )}

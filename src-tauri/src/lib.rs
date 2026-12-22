@@ -1438,6 +1438,9 @@ fn cmd_import_local_skin(
 
 #[tauri::command]
 fn cmd_remove_skin(state: State<'_, AppState>, skin_id: String) -> Result<(), String> {
+    if !tonedeaf_core::skins::is_valid_skin_id(&skin_id) {
+        return Err(format!("Invalid skin id '{skin_id}'."));
+    }
     if skin_id == "clean" {
         return Err("Cannot remove built-in skin".to_string());
     }
@@ -1643,6 +1646,9 @@ fn cmd_remove_plugin(
     state: State<'_, AppState>,
     plugin_id: String,
 ) -> Result<Vec<PluginDescriptor>, String> {
+    if !tonedeaf_core::plugins::is_valid_plugin_id(&plugin_id) {
+        return Err(format!("Invalid plugin id '{plugin_id}'."));
+    }
     if plugin_id == GOOGLE_DRIVE_PLUGIN_ID {
         return Err("Cannot uninstall built-in integration.".to_string());
     }
@@ -1655,6 +1661,23 @@ fn cmd_remove_plugin(
             || state.audio.live_stream_state().active;
         if radio_running {
             stop_radio_session_inner(&app, &state);
+        }
+    }
+    let archive_paths: Vec<std::path::PathBuf> = state
+        .plugins_registry
+        .lock()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|r| r.manifest.id == plugin_id)
+        .map(|r| r.archive_path.clone())
+        .collect();
+    if let Ok(canon_dir) = std::fs::canonicalize(&state.plugins_dir) {
+        for p in archive_paths {
+            if let Ok(canon_file) = std::fs::canonicalize(&p) {
+                if canon_file.parent() == Some(canon_dir.as_path()) && canon_file.is_file() {
+                    let _ = std::fs::remove_file(&canon_file);
+                }
+            }
         }
     }
     let plugin_file = state.plugins_dir.join(format!("{plugin_id}.tdplugin"));
@@ -4035,6 +4058,11 @@ async fn cmd_radio_play_station(
         }
     }
 
+    // Re-check after awaited HTTP calls in case the user disabled/uninstalled the plugin in flight.
+    if !is_plugin_installed_and_enabled(&state, ONLINE_RADIO_PLUGIN_ID) {
+        return Err("Online Radio plugin was disabled.".to_string());
+    }
+
     state.explicit_stop.store(true, Ordering::Release);
     state
         .audio
@@ -4809,7 +4837,16 @@ fn cmd_player_set_audio_prefs(
         exponential_volume: prefs.exponential_volume,
         auto_mix_enabled: prefs.auto_mix_enabled,
         audiophile_mode: prefs.audiophile_mode,
-        exclusive_mode: prefs.exclusive_mode,
+        exclusive_mode: if prefs.audiophile_mode {
+            prefs.exclusive_mode
+        } else {
+            false
+        },
+    };
+
+    let prev_exclusive = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        read_audio_prefs(&conn).exclusive_mode
     };
 
     state
@@ -4824,10 +4861,12 @@ fn cmd_player_set_audio_prefs(
         .audio
         .set_volume_curve_exponential(clean.exponential_volume)
         .map_err(|e| e.to_string())?;
-    state
-        .audio
-        .set_exclusive_mode(clean.exclusive_mode)
-        .map_err(|e| e.to_string())?;
+    if clean.exclusive_mode != prev_exclusive {
+        state
+            .audio
+            .set_exclusive_mode(clean.exclusive_mode)
+            .map_err(|e| e.to_string())?;
+    }
     state
         .auto_mix_enabled
         .store(clean.auto_mix_enabled, Ordering::Release);
@@ -5562,10 +5601,11 @@ pub fn run() {
             let _ = audio.set_volume_curve_exponential(audio_prefs.exponential_volume);
             let _ = audio.set_playback_speed(audio_prefs.playback_speed);
             let _ = audio.set_crossfade_ms(audio_prefs.crossfade_ms);
-            let _ = audio.set_exclusive_mode(audio_prefs.exclusive_mode);
             if let Some(ref dev) = device_id {
                 let _ = audio.select_output_device(Some(dev));
             }
+            let effective_exclusive = audio_prefs.audiophile_mode && audio_prefs.exclusive_mode;
+            let _ = audio.set_exclusive_mode(effective_exclusive);
 
             // Attach Windows SMTC and Taskbar thumbnail buttons to the main window HWND
             let (smtc_tx, smtc_rx) = mpsc::channel::<MediaControlAction>();

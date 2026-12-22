@@ -241,6 +241,10 @@ fn validate_token_map(tokens: &BTreeMap<String, String>) -> Result<(), CoreError
     Ok(())
 }
 
+pub fn is_valid_skin_id(id: &str) -> bool {
+    is_valid_id(id)
+}
+
 fn validate_manifest(manifest: &SkinManifest) -> Result<(), CoreError> {
     if !is_valid_id(&manifest.id) || manifest.id == "clean" {
         return Err(CoreError::Storage(format!(
@@ -248,8 +252,13 @@ fn validate_manifest(manifest: &SkinManifest) -> Result<(), CoreError> {
             manifest.id
         )));
     }
-    if manifest.name.trim().is_empty() || manifest.author.trim().is_empty() {
-        return Err(CoreError::Storage("skin name and author are required".into()));
+    if manifest.name.trim().is_empty()
+        || manifest.author.trim().is_empty()
+        || manifest.version.trim().is_empty()
+    {
+        return Err(CoreError::Storage(
+            "skin name, author, and version are required".into(),
+        ));
     }
     if manifest.api_version != SKIN_API_VERSION {
         return Err(CoreError::Storage(format!(
@@ -329,6 +338,15 @@ fn check_no_symlink_or_reparse(path: &Path) -> Result<fs::Metadata, CoreError> {
 }
 
 fn collect_zip_entries(zip_path: &Path) -> Result<(BTreeMap<String, Vec<u8>>, String), CoreError> {
+    let meta = fs::metadata(zip_path).map_err(|e| {
+        CoreError::Storage(format!("failed to stat '{}': {e}", zip_path.display()))
+    })?;
+    if meta.len() > MAX_SKIN_TOTAL_BYTES as u64 {
+        return Err(CoreError::Storage(format!(
+            "skin archive '{}' exceeds maximum allowed size ({MAX_SKIN_TOTAL_BYTES} bytes)",
+            zip_path.display()
+        )));
+    }
     let raw_zip = fs::read(zip_path).map_err(|e| {
         CoreError::Storage(format!("failed to read '{}': {e}", zip_path.display()))
     })?;
@@ -340,6 +358,12 @@ fn collect_zip_entries(zip_path: &Path) -> Result<(BTreeMap<String, Vec<u8>>, St
     let mut archive = ZipArchive::new(cursor)
         .map_err(|e| CoreError::Storage(format!("invalid .tdskin zip archive: {e}")))?;
 
+    if archive.len() > MAX_SKIN_FILES * 2 {
+        return Err(CoreError::Storage(format!(
+            "skin archive exceeds maximum entry count ({MAX_SKIN_FILES})"
+        )));
+    }
+
     let mut entries = BTreeMap::new();
     let mut lower_seen = HashSet::new();
     let mut total_bytes = 0usize;
@@ -348,6 +372,13 @@ fn collect_zip_entries(zip_path: &Path) -> Result<(BTreeMap<String, Vec<u8>>, St
         let entry = archive
             .by_index(i)
             .map_err(|e| CoreError::Storage(format!("zip entry error: {e}")))?;
+        if let Some(mode) = entry.unix_mode() {
+            if (mode & 0o170000) == 0o120000 {
+                return Err(CoreError::Storage(
+                    "symlinks are forbidden inside .tdskin archives".into(),
+                ));
+            }
+        }
         if entry.is_dir() {
             continue;
         }
@@ -624,6 +655,23 @@ fn write_validated_to_cache(
     let tmp_dir = cache_root
         .join(&validated.manifest.id)
         .join(format!(".tmp-{short_hash}"));
+
+    let cache_complete = skin_cache_dir.join("sanitized.css").is_file()
+        && validated.assets.keys().all(|rel| skin_cache_dir.join(rel).is_file());
+    if cache_complete {
+        let mut asset_files = HashMap::new();
+        for rel in validated.assets.keys() {
+            asset_files.insert(rel.clone(), skin_cache_dir.join(rel));
+        }
+        return Ok(CachedSkinRecord {
+            manifest: validated.manifest,
+            sha256: validated.sha256,
+            cache_dir: skin_cache_dir,
+            sanitized_css: validated.sanitized_css,
+            font_assets: validated.font_families,
+            asset_files,
+        });
+    }
 
     if tmp_dir.exists() {
         let _ = fs::remove_dir_all(&tmp_dir);

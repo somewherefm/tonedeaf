@@ -203,6 +203,7 @@ interface CustomSelectProps<T extends string> {
   ariaLabel?: string;
   className?: string;
   align?: "left" | "right";
+  disabled?: boolean;
 }
 
 export function CustomSelect<T extends string>({
@@ -212,6 +213,7 @@ export function CustomSelect<T extends string>({
   ariaLabel,
   className = "",
   align = "left",
+  disabled = false,
 }: CustomSelectProps<T>) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -240,10 +242,11 @@ export function CustomSelect<T extends string>({
     <div ref={rootRef} className={`relative inline-block ${className}`}>
       <button
         type="button"
+        disabled={disabled}
         aria-label={ariaLabel}
         aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center justify-between gap-2.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors hover:brightness-95"
+        onClick={() => !disabled && setOpen((o) => !o)}
+        className="flex w-full items-center justify-between gap-2.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:brightness-100"
         style={{
           backgroundColor: "var(--bg-surface)",
           borderColor: open ? "var(--accent)" : "var(--border-subtle)",

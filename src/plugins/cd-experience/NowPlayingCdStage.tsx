@@ -5,7 +5,7 @@
 // - 48-band adaptive auto-gained spectrum bar visualizer (visualizer.js)
 import { invoke } from "@tauri-apps/api/core";
 import { RotateCw } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useLibraryStore } from "../../core/libraryStore";
 import { useThemeStore } from "../../core/themeStore";
 import type { LibraryTrack } from "../../core/types";
@@ -227,18 +227,33 @@ function SpinningDiscCanvas({
   const speedRef = useRef(0);
   const coverImgRef = useRef<HTMLImageElement | null>(null);
   const isPlayingRef = useRef(isPlaying);
+  const flippedRef = useRef(flipped);
   const layoutRef = useRef(discLayout);
   const secondsRef = useRef(discSeconds);
+  const wakeRef = useRef<(() => void) | null>(null);
+  const flipUntilRef = useRef(0);
 
   isPlayingRef.current = isPlaying;
   layoutRef.current = discLayout;
   secondsRef.current = discSeconds;
 
   useEffect(() => {
+    if (flippedRef.current !== flipped) {
+      flippedRef.current = flipped;
+      flipUntilRef.current = performance.now() + 850;
+    }
+    wakeRef.current?.();
+  }, [flipped, isPlaying, discLayout, discSeconds]);
+
+  useEffect(() => {
     let active = true;
     coverImgRef.current = null;
+    wakeRef.current?.();
     void loadCoverImage(coverDir, coverHash, 800).then((img) => {
-      if (active) coverImgRef.current = img;
+      if (active) {
+        coverImgRef.current = img;
+        wakeRef.current?.();
+      }
     });
     return () => {
       active = false;
@@ -248,12 +263,22 @@ function SpinningDiscCanvas({
   useEffect(() => {
     let rafId = 0;
     let lastTs = 0;
+    let disposed = false;
     let labelCache: HTMLCanvasElement | null = null;
     let labelKey = "";
     let dataCache: HTMLCanvasElement | null = null;
     let dataKey = "";
 
+    const wake = () => {
+      if (disposed || rafId) return;
+      lastTs = 0;
+      rafId = requestAnimationFrame(render);
+    };
+    wakeRef.current = wake;
+
     const render = (ts: number) => {
+      rafId = 0;
+      if (disposed) return;
       const dt = lastTs ? Math.min(64, ts - lastTs) : 16;
       lastTs = ts;
 
@@ -264,8 +289,12 @@ function SpinningDiscCanvas({
       angleRef.current = (angleRef.current + speedRef.current * SPIN_RAD_PER_MS * dt) % (Math.PI * 2);
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const flipping = performance.now() < flipUntilRef.current;
+      const paintFront = flipping || !flippedRef.current;
+      const paintBack = flipping || flippedRef.current;
+
       const front = frontCanvasRef.current;
-      if (front) {
+      if (front && paintFront) {
         const rect = front.getBoundingClientRect();
         const side = Math.max(60, Math.round(Math.min(rect.width, rect.height)));
         const px = Math.round(side * dpr);
@@ -329,7 +358,7 @@ function SpinningDiscCanvas({
       }
 
       const back = backCanvasRef.current;
-      if (back) {
+      if (back && paintBack) {
         const rect = back.getBoundingClientRect();
         const side = Math.max(60, Math.round(Math.min(rect.width, rect.height)));
         const px = Math.round(side * dpr);
@@ -338,7 +367,8 @@ function SpinningDiscCanvas({
           back.height = px;
         }
         const lay = layoutRef.current;
-        const curDataKey = `${px}|${lay.tracks.length}|${Math.round(lay.total)}`;
+        const boundsKey = lay.tracks.map((t) => Math.round(t.end)).join(",");
+        const curDataKey = `${px}|${lay.tracks.length}|${Math.round(lay.total)}|${boundsKey}`;
         if (!dataCache || dataKey !== curDataKey) {
           dataKey = curDataKey;
           dataCache = document.createElement("canvas");
@@ -410,11 +440,21 @@ function SpinningDiscCanvas({
         bg.fill();
       }
 
-      rafId = requestAnimationFrame(render);
+      if (isPlayingRef.current || speedRef.current > 0 || performance.now() < flipUntilRef.current) {
+        rafId = requestAnimationFrame(render);
+      }
     };
 
-    rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    const ro = new ResizeObserver(wake);
+    if (frontCanvasRef.current) ro.observe(frontCanvasRef.current);
+    if (backCanvasRef.current) ro.observe(backCanvasRef.current);
+    wake();
+    return () => {
+      disposed = true;
+      wakeRef.current = null;
+      ro.disconnect();
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, []);
 
   return (
@@ -444,7 +484,7 @@ function SpinningDiscCanvas({
   );
 }
 
-function SpectrumVisualizer({
+const SpectrumVisualizer = memo(function SpectrumVisualizer({
   isPlaying,
   colors,
   fallbackColor,
@@ -461,25 +501,28 @@ function SpectrumVisualizer({
   const isPlayingRef = useRef(isPlaying);
   const colorsRef = useRef(colors);
   const fallbackRef = useRef(fallbackColor);
+  const wakeRef = useRef<(() => void) | null>(null);
 
   isPlayingRef.current = isPlaying;
   colorsRef.current = colors;
   fallbackRef.current = fallbackColor;
 
   useEffect(() => {
+    if (!isPlaying) {
+      targetRef.current = new Array(VISUALIZER_BANDS).fill(0);
+      wakeRef.current?.();
+      return;
+    }
     let active = true;
     const poll = async () => {
       if (!active) return;
-      if (!isPlayingRef.current) {
-        targetRef.current = new Array(VISUALIZER_BANDS).fill(0);
-        return;
-      }
       try {
         const bands = await invoke<number[]>("cmd_player_get_spectrum", {
           bands: VISUALIZER_BANDS,
         });
         if (active && Array.isArray(bands) && bands.length > 0) {
           targetRef.current = bands;
+          wakeRef.current?.();
         }
       } catch {
         // Ignore outside Tauri
@@ -491,18 +534,29 @@ function SpectrumVisualizer({
       active = false;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [isPlaying]);
 
   useEffect(() => {
     let rafId = 0;
     let lastTs = 0;
     let quietKey = "";
+    let disposed = false;
+
+    const wake = () => {
+      if (disposed || rafId) return;
+      lastTs = 0;
+      rafId = requestAnimationFrame(render);
+    };
+    wakeRef.current = wake;
 
     const render = (ts: number) => {
+      rafId = 0;
+      if (disposed) return;
       const dt = lastTs ? Math.min(64, ts - lastTs) : 16;
       lastTs = ts;
       const k = Math.min(1, dt / 16);
 
+      let keepRunning = isPlayingRef.current;
       const canvas = canvasRef.current;
       if (canvas) {
         const rect = canvas.getBoundingClientRect();
@@ -543,6 +597,7 @@ function SpectrumVisualizer({
           if (smooth[i] > maxEnergy) maxEnergy = smooth[i];
           if (peaks[i] > maxEnergy) maxEnergy = peaks[i];
         }
+        if (maxEnergy >= 0.002) keepRunning = true;
 
         const palette = colorsRef.current;
         const c0 = palette?.[0] ?? fallbackRef.current;
@@ -593,11 +648,23 @@ function SpectrumVisualizer({
           }
         }
       }
-      rafId = requestAnimationFrame(render);
+      if (keepRunning) {
+        rafId = requestAnimationFrame(render);
+      }
     };
 
-    rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    const ro = new ResizeObserver(() => {
+      quietKey = "";
+      wake();
+    });
+    if (canvasRef.current) ro.observe(canvasRef.current);
+    wake();
+    return () => {
+      disposed = true;
+      wakeRef.current = null;
+      ro.disconnect();
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, []);
 
   return (
@@ -605,4 +672,4 @@ function SpectrumVisualizer({
       <canvas ref={canvasRef} className="h-full w-full" aria-label="Audio spectrum visualizer" />
     </div>
   );
-}
+});

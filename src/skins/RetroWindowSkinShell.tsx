@@ -191,6 +191,18 @@ function RetroVolumeBar({
         dragging.current = false;
         onChange(volFromClientX(e.clientX));
       }}
+      onPointerCancel={() => {
+        dragging.current = false;
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+          e.preventDefault();
+          onChange(Math.min(1, value + 0.05));
+        } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+          e.preventDefault();
+          onChange(Math.max(0, value - 0.05));
+        }
+      }}
       className="rw-vol-track shrink-0"
     >
       <div className="rw-vol-fill" style={{ width: `${Math.round(value * 100)}%` }} />
@@ -256,6 +268,17 @@ function RetroSeekBar({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={() => setDraggingPct(null)}
+      onKeyDown={(e) => {
+        if (disabled || durationMs <= 0) return;
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          onSeek(Math.min(durationMs, positionMs + 5000));
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          onSeek(Math.max(0, positionMs - 5000));
+        }
+      }}
       className={`rw-seek-track flex-1 ${disabled ? "cursor-default opacity-50" : ""}`}
     >
       <div className="rw-seek-fill" style={{ width: `${displayPct}%` }} />
@@ -326,6 +349,7 @@ export function RetroWindowDesktopShell() {
   const radioStreamTitle = useRadioStore((s) => s.streamTitle);
   const radioResumeSnapshot = useRadioStore((s) => s.resumeSnapshot);
   const stopRadio = useRadioStore((s) => s.stopRadio);
+  const resumeLocalAfterRadio = useRadioStore((s) => s.resumeLocalAfterRadio);
   const dismissResumePrompt = useRadioStore((s) => s.dismissResumePrompt);
 
   const navIndex = useNavigationStore((s) => s.index);
@@ -339,19 +363,47 @@ export function RetroWindowDesktopShell() {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let cancelled = false;
     const win = getCurrentWindow();
-    void win.isMaximized().then(setIsMaximized).catch(() => {});
+    void win.isMaximized().then((m) => {
+      if (!cancelled) setIsMaximized(m);
+    }).catch(() => {});
     void win
       .onResized(() => {
-        void win.isMaximized().then(setIsMaximized).catch(() => {});
+        void win.isMaximized().then((m) => {
+          if (!cancelled) setIsMaximized(m);
+        }).catch(() => {});
       })
       .then((fn) => {
-        unlisten = fn;
+        if (cancelled) fn();
+        else unlisten = fn;
       })
       .catch(() => {});
     return () => {
+      cancelled = true;
       unlisten?.();
     };
+  }, []);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    const timer = window.setTimeout(() => {
+      void useLibraryStore.getState().runSearch(q);
+    }, q ? 120 : 0);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "f")) {
+        e.preventDefault();
+        const el = document.querySelector<HTMLInputElement>('[data-global-search="true"]');
+        el?.focus();
+        el?.select();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   const navigate = (section: LibrarySection) => {
@@ -365,7 +417,14 @@ export function RetroWindowDesktopShell() {
     setActiveSection(section);
   };
 
-  const titleLabel = SECTION_LABELS[activeSection] ?? activeSection;
+  const radioEnabled = enabledPluginItems.some((item) => item.id === "online-radio");
+  const gdriveEnabled = enabledPluginItems.some((item) => item.id === "google-drive");
+  const displayedSection: LibrarySection =
+    (activeSection === "radio" && !radioEnabled) ||
+    (activeSection === "gdrive" && !gdriveEnabled)
+      ? "home"
+      : activeSection;
+  const titleLabel = SECTION_LABELS[displayedSection] ?? displayedSection;
   const effectivePlaying = radioActive
     ? radioStreamState === "playing" || radioStreamState === "connecting"
     : isPlaying;
@@ -700,12 +759,19 @@ export function RetroWindowDesktopShell() {
 
         {/* Center: Tactile Transport + Star Seek Bar */}
         <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
-          {radioResumeSnapshot && !radioActive ? (
-            <div className="flex items-center gap-2 text-[11px]">
-              <span style={{ color: "var(--rw-bar-muted)" }}>
+          {radioResumeSnapshot && !radioActive && (
+            <div className="flex items-center gap-1.5 text-[10px]">
+              <span className="max-w-[200px] truncate" style={{ color: "var(--rw-bar-muted)" }}>
                 Resume {radioResumeSnapshot.title} at{" "}
                 {formatDurationMs(radioResumeSnapshot.position_ms)}?
               </span>
+              <button
+                type="button"
+                onClick={() => void resumeLocalAfterRadio()}
+                className="rw-bar-btn px-2 py-0.5 text-[10px] font-semibold"
+              >
+                Resume
+              </button>
               <button
                 type="button"
                 onClick={() => void dismissResumePrompt()}
@@ -714,8 +780,8 @@ export function RetroWindowDesktopShell() {
                 Dismiss
               </button>
             </div>
-          ) : (
-            <div className="flex items-center gap-2">
+          )}
+          <div className="flex items-center gap-2">
               <button
                 type="button"
                 aria-label="Toggle Shuffle"
@@ -787,7 +853,6 @@ export function RetroWindowDesktopShell() {
                 )}
               </button>
             </div>
-          )}
 
           <div className="flex w-full max-w-xl items-center gap-2">
             <span
@@ -897,6 +962,10 @@ export function RetroWindowMiniPlayerShell() {
   const toggleMiniPlayer = usePlayerStore((s) => s.toggleMiniPlayer);
   const toggleMiniAlwaysOnTop = usePlayerStore((s) => s.toggleMiniAlwaysOnTop);
   const toggleFavourite = useLibraryStore((s) => s.toggleFavourite);
+  const radioActive = useRadioStore((s) => s.active);
+  const radioStation = useRadioStore((s) => s.station);
+  const radioStreamTitle = useRadioStore((s) => s.streamTitle);
+  const stopRadio = useRadioStore((s) => s.stopRadio);
 
   return (
     <div
@@ -957,13 +1026,17 @@ export function RetroWindowMiniPlayerShell() {
                 className="rw-pixel-font truncate text-xs font-bold"
                 style={{ color: "var(--text-primary)" }}
               >
-                {currentTrack?.title ?? "Nothing playing"}
+                {radioActive
+                  ? radioStation?.name ?? "Online Radio"
+                  : currentTrack?.title ?? "Nothing playing"}
               </p>
               <p
                 className="truncate text-[11px]"
                 style={{ color: "var(--text-secondary)" }}
               >
-                {currentTrack?.artist ?? "—"}
+                {radioActive
+                  ? radioStreamTitle || "Live Stream"
+                  : currentTrack?.artist ?? "—"}
               </p>
             </div>
             <button
@@ -987,6 +1060,7 @@ export function RetroWindowMiniPlayerShell() {
             <button
               type="button"
               aria-label="Previous"
+              disabled={radioActive}
               onClick={() => void playPrev()}
               className="rw-pixel-btn flex-1"
             >
@@ -994,15 +1068,22 @@ export function RetroWindowMiniPlayerShell() {
             </button>
             <button
               type="button"
-              aria-label={isPlaying ? "Pause" : "Play"}
-              onClick={() => void togglePlayPause()}
+              aria-label={radioActive ? "Stop Radio" : isPlaying ? "Pause" : "Play"}
+              onClick={() => (radioActive ? void stopRadio() : void togglePlayPause())}
               className="rw-pixel-btn rw-pixel-btn-main flex-1"
             >
-              {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+              {radioActive ? (
+                <Square className="h-4 w-4" />
+              ) : isPlaying ? (
+                <Pause className="h-4 w-4" />
+              ) : (
+                <Play className="h-4 w-4" />
+              )}
             </button>
             <button
               type="button"
               aria-label="Next"
+              disabled={radioActive}
               onClick={() => void playNext()}
               className="rw-pixel-btn flex-1"
             >

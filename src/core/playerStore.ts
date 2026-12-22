@@ -756,13 +756,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   setAudioPrefs: async (partial) => {
+    const prevAudiophile = get().audiophileMode;
+    const nextAudiophile = partial.audiophile_mode ?? prevAudiophile;
     const next: AudioPrefsPayload = {
       playback_speed: partial.playback_speed ?? get().playbackSpeed,
       crossfade_ms: partial.crossfade_ms ?? get().crossfadeMs,
       exponential_volume: partial.exponential_volume ?? get().exponentialVolume,
       auto_mix_enabled: partial.auto_mix_enabled ?? get().autoMixEnabled,
-      audiophile_mode: partial.audiophile_mode ?? get().audiophileMode,
-      exclusive_mode: partial.exclusive_mode ?? get().exclusiveMode,
+      audiophile_mode: nextAudiophile,
+      exclusive_mode: nextAudiophile
+        ? (partial.exclusive_mode ?? get().exclusiveMode)
+        : false,
     };
     const saved = await invoke<AudioPrefsPayload>("cmd_player_set_audio_prefs", { prefs: next });
     set({
@@ -773,8 +777,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       audiophileMode: Boolean(saved.audiophile_mode),
       exclusiveMode: Boolean(saved.exclusive_mode),
     });
-    if (saved.audiophile_mode) {
+    if (!prevAudiophile && saved.audiophile_mode) {
       void get().loadAutoEqPresets();
+    }
+    if (saved.audiophile_mode) {
       void get().refreshSignalPath();
     }
   },
@@ -782,6 +788,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   setPlaybackSpeed: async (speed) => {
     const clamped = await invoke<number>("cmd_player_set_playback_speed", { speed });
     set({ playbackSpeed: clamped });
+    if (get().audiophileMode) {
+      void get().refreshSignalPath();
+    }
   },
 
   loadDevices: async () => {

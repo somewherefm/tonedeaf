@@ -81,8 +81,8 @@ export function tabAt(x: number, y: number): BookletTab | null {
   const tabY = SIZE - 56;
   if (Math.abs(y - tabY) > 28) return null;
   const cx = SIZE - MARGIN - 110;
-  if (x >= cx - 72 && x <= cx + 8) return "tracks";
-  if (x >= cx + 12 && x <= cx + 110) return "notes";
+  if (x >= cx - 72 && x <= cx + 10) return "tracks";
+  if (x >= cx + 18 && x <= cx + 100) return "notes";
   return null;
 }
 

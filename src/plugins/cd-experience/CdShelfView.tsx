@@ -158,6 +158,7 @@ export function CdShelfView({
                       key={`div-${token.letter}`}
                       ref={(el) => {
                         if (el) dividerRefs.current.set(token.letter, el);
+                        else dividerRefs.current.delete(token.letter);
                       }}
                       className="cd-divider"
                       aria-hidden="true"
@@ -184,6 +185,8 @@ export function CdShelfView({
                     ref={(el) => {
                       if (el && !showDividers && idx === 0 && !dividerRefs.current.has(token.letter)) {
                         dividerRefs.current.set(token.letter, el as unknown as HTMLDivElement);
+                      } else if (!el && !showDividers && idx === 0) {
+                        dividerRefs.current.delete(token.letter);
                       }
                     }}
                     className="cd-spine focus-visible:outline-2 focus-visible:outline-[var(--accent)]"

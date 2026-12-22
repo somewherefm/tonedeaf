@@ -54,11 +54,15 @@ export function MarketplacePanel() {
 
   const skins = useSkinStore((s) => s.skins);
   const activeSkinId = useSkinStore((s) => s.activeSkinId);
+  const skinError = useSkinStore((s) => s.error);
+  const clearSkinError = useSkinStore((s) => s.clearError);
   const setActiveSkin = useSkinStore((s) => s.setActiveSkin);
   const inspectLocalSkin = useSkinStore((s) => s.inspectLocalSkin);
 
   const plugins = usePluginStore((s) => s.plugins);
   const pluginLoading = usePluginStore((s) => s.loading);
+  const pluginError = usePluginStore((s) => s.error);
+  const clearPluginError = usePluginStore((s) => s.clearError);
   const pendingPluginImport = usePluginStore((s) => s.pendingPluginImport);
   const inspectLocalPlugin = usePluginStore((s) => s.inspectLocalPlugin);
   const confirmImportPendingPlugin = usePluginStore((s) => s.confirmImportPendingPlugin);
@@ -74,6 +78,10 @@ export function MarketplacePanel() {
   useEffect(() => {
     void fetchCatalog(false);
   }, [fetchCatalog]);
+
+  useEffect(() => {
+    useMarketplaceStore.getState().syncInstalledBadges(skins, plugins);
+  }, [skins, plugins]);
 
   useEffect(() => {
     setCustomUrlDraft(indexUrl);
@@ -199,7 +207,7 @@ export function MarketplacePanel() {
         </div>
       )}
 
-      {error && (
+      {(error || skinError || pluginError) && (
         <div
           className="flex items-start justify-between gap-2.5 rounded-xl border p-3 text-xs"
           style={{
@@ -213,11 +221,15 @@ export function MarketplacePanel() {
               className="mt-0.5 h-4 w-4 shrink-0"
               style={{ color: "var(--status-error)" }}
             />
-            <span>{error}</span>
+            <span>{error || skinError || pluginError}</span>
           </div>
           <button
             type="button"
-            onClick={clearError}
+            onClick={() => {
+              clearError();
+              clearSkinError();
+              clearPluginError();
+            }}
             aria-label="Dismiss error"
             className="cursor-pointer rounded p-0.5 hover:bg-[var(--bg-surface-hover)]"
           >
@@ -1035,11 +1047,18 @@ export function MarketplacePanel() {
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
           style={{ backgroundColor: "rgba(0, 0, 0, 0.55)" }}
+          onClick={() => {
+            if (!pluginLoading) cancelPendingPluginImport();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !pluginLoading) cancelPendingPluginImport();
+          }}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="local-plugin-warning-title"
+            onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md space-y-4 rounded-xl border p-5 shadow-xl"
             style={{
               backgroundColor: "var(--bg-surface)",

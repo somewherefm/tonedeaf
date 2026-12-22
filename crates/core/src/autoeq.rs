@@ -110,6 +110,7 @@ pub fn parse_autoeq_text(raw: &str, fallback_name: &str) -> Result<ParsedAutoEqP
     let mut warnings = Vec::new();
     let mut name = fallback_name.trim().to_string();
 
+    let raw = raw.trim_start_matches('\u{feff}');
     for (line_idx, raw_line) in raw.lines().enumerate() {
         let line = raw_line.trim();
         if line.is_empty() {
@@ -126,7 +127,14 @@ pub fn parse_autoeq_text(raw: &str, fallback_name: &str) -> Result<ParsedAutoEqP
         let lower = line.to_ascii_lowercase();
         if lower.starts_with("preamp:") {
             if let Some(rest) = line.split_once(':').map(|(_, r)| r) {
-                let num_tok = rest.split_whitespace().next().unwrap_or("");
+                let raw_tok = rest.split_whitespace().next().unwrap_or("");
+                let num_tok = if raw_tok.len() >= 2
+                    && raw_tok[raw_tok.len() - 2..].eq_ignore_ascii_case("db")
+                {
+                    &raw_tok[..raw_tok.len() - 2]
+                } else {
+                    raw_tok
+                };
                 if let Ok(val) = num_tok.parse::<f32>() {
                     if val.is_finite() {
                         preamp_db = val.clamp(-24.0, 12.0);
@@ -407,8 +415,21 @@ pub fn parse_autoeq_index_markdown(md: &str) -> Vec<AutoEqIndexEntry> {
         };
         let (path_raw, rig_raw) = if let Some((p, r)) = rest.split_once(") by ") {
             (p, r.trim())
-        } else if let Some(idx) = rest.rfind(')') {
-            (&rest[..idx], rest[idx + 1..].trim())
+        } else if let Some(idx) = rest.find(')') {
+            let mut depth = 0i32;
+            let mut close_idx = idx;
+            for (bi, ch) in rest.char_indices() {
+                if ch == '(' {
+                    depth += 1;
+                } else if ch == ')' {
+                    if depth == 0 {
+                        close_idx = bi;
+                        break;
+                    }
+                    depth -= 1;
+                }
+            }
+            (&rest[..close_idx], rest[close_idx + 1..].trim())
         } else {
             continue;
         };
@@ -443,9 +464,16 @@ pub fn parse_autoeq_index_markdown(md: &str) -> Vec<AutoEqIndexEntry> {
 
 pub fn autoeq_profile_url(rel_path: &str, base_url: &str) -> Result<String, CoreError> {
     let cleaned = rel_path.trim().trim_start_matches("./").trim_start_matches('/');
+    let lower = cleaned.to_ascii_lowercase();
     if cleaned.is_empty()
         || cleaned.contains("..")
         || cleaned.contains('\\')
+        || cleaned.contains('?')
+        || cleaned.contains('#')
+        || cleaned.contains('@')
+        || lower.contains("%2e%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
         || cleaned.bytes().any(|b| b < 0x20 || b == 0x7f)
     {
         return Err(CoreError::Storage(format!(
@@ -496,9 +524,18 @@ fn write_index_cache_atomic(
     Ok(())
 }
 
-fn build_autoeq_client() -> Result<reqwest::blocking::Client, CoreError> {
+fn build_autoeq_client(allow_loopback: bool) -> Result<reqwest::blocking::Client, CoreError> {
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many redirects");
+        }
+        if crate::marketplace::validate_https_url(attempt.url().as_str(), allow_loopback).is_err() {
+            return attempt.error("redirect blocked: target must use HTTPS");
+        }
+        attempt.follow()
+    });
     reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(policy)
         .connect_timeout(AUTOEQ_CONNECT_TIMEOUT)
         .timeout(AUTOEQ_REQUEST_TIMEOUT)
         .user_agent(format!("tonedeaf/{}", env!("CARGO_PKG_VERSION")))
@@ -572,7 +609,7 @@ pub fn sync_and_search_autoeq_index(
     limit: usize,
     force_refresh: bool,
     index_url_override: Option<&str>,
-    _allow_loopback: bool,
+    allow_loopback: bool,
 ) -> Result<AutoEqSearchResponse, CoreError> {
     let url = index_url_override.unwrap_or(AUTOEQ_INDEX_URL);
     let cached = read_index_cache(cache_dir);
@@ -612,7 +649,10 @@ pub fn sync_and_search_autoeq_index(
         Ok(h) => h,
         Err(e) => return fallback(e.to_string()),
     };
-    let client = match build_autoeq_client() {
+    if let Err(e) = crate::marketplace::validate_https_url(url, allow_loopback) {
+        return fallback(e.to_string());
+    }
+    let client = match build_autoeq_client(allow_loopback) {
         Ok(c) => c,
         Err(e) => return fallback(e.to_string()),
     };
@@ -674,7 +714,7 @@ pub fn sync_and_search_autoeq_index(
         last_fetched_unix: now,
         entries,
     };
-    write_index_cache_atomic(cache_dir, &updated)?;
+    let _ = write_index_cache_atomic(cache_dir, &updated);
 
     Ok(AutoEqSearchResponse {
         entries: filter_and_rank_entries(&updated.entries, query, max_results),
@@ -696,7 +736,7 @@ pub fn fetch_autoeq_profile(
     cache_dir: &Path,
     entry: &AutoEqIndexEntry,
     results_base_override: Option<&str>,
-    _allow_loopback: bool,
+    allow_loopback: bool,
 ) -> Result<ParsedAutoEqProfile, CoreError> {
     let fallback_name = format!("{} ({})", entry.name, entry.source);
     let cached_path = profile_cache_path(cache_dir, &entry.rel_path);
@@ -712,8 +752,9 @@ pub fn fetch_autoeq_profile(
         &entry.rel_path,
         results_base_override.unwrap_or(AUTOEQ_RESULTS_BASE_URL),
     )?;
+    crate::marketplace::validate_https_url(&url, allow_loopback)?;
     let host = governor.authorize_url(None, &url, "autoeq preset")?;
-    let client = build_autoeq_client()?;
+    let client = build_autoeq_client(allow_loopback)?;
     let resp = client
         .get(&url)
         .send()
@@ -735,7 +776,10 @@ pub fn fetch_autoeq_profile(
     if let Some(parent) = cached_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(&cached_path, text);
+    let tmp_path = cached_path.with_extension("txt.tmp");
+    if fs::write(&tmp_path, &text).is_ok() {
+        let _ = fs::rename(&tmp_path, &cached_path);
+    }
     Ok(parsed)
 }
 
@@ -951,5 +995,19 @@ Filter 6: ON BP Fc 1000 Hz Q 2.00
         assert_eq!(second.bands.len(), 1);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_utf8_bom_and_compact_preamp_and_rejects_encoded_traversal() {
+        let txt = "\u{feff}Preamp: -4.2dB\nFilter 1: ON PK Fc 100 Hz Gain 2.0 dB Q 1.4\n";
+        let parsed = parse_autoeq_text(txt, "BOM test").expect("BOM + compact preamp");
+        assert!((parsed.preamp_db + 4.2).abs() < 1e-4);
+        assert_eq!(parsed.bands.len(), 1);
+
+        assert!(autoeq_profile_url("a/%2e%2e/secret", "https://example.com").is_err());
+        assert!(autoeq_profile_url("a/b?x=1", "https://example.com").is_err());
+        assert!(autoeq_profile_url("a/b#frag", "https://example.com").is_err());
+        assert!(autoeq_profile_url("user@evil/b", "https://example.com").is_err());
+        assert!(autoeq_profile_url("a%2fb/c", "https://example.com").is_err());
     }
 }

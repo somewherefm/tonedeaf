@@ -188,7 +188,7 @@ pub fn list_all_plugins(
     list
 }
 
-fn is_valid_plugin_id(id: &str) -> bool {
+pub fn is_valid_plugin_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 48
@@ -205,9 +205,12 @@ fn validate_plugin_manifest(manifest: &PluginManifest) -> Result<(), CoreError> 
             manifest.id
         )));
     }
-    if manifest.name.trim().is_empty() || manifest.author.trim().is_empty() {
+    if manifest.name.trim().is_empty()
+        || manifest.author.trim().is_empty()
+        || manifest.version.trim().is_empty()
+    {
         return Err(CoreError::Storage(
-            "plugin name and author are required".into(),
+            "plugin name, author, and version are required".into(),
         ));
     }
     if manifest.api_version != PLUGIN_API_VERSION {
@@ -229,10 +232,22 @@ fn validate_plugin_manifest(manifest: &PluginManifest) -> Result<(), CoreError> 
     }
     for host in &manifest.default_allowed_hosts {
         let trimmed = host.trim();
-        if trimmed.is_empty()
-            || trimmed.len() > 128
-            || trimmed.bytes().any(|b| b < 0x21 || b == 0x7f)
-        {
+        let valid_wildcard = trimmed == "*"
+            || (trimmed.starts_with("*.")
+                && trimmed.len() > 2
+                && !trimmed[2..].contains('*')
+                && trimmed[2..]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                && !trimmed[2..].contains(".."));
+        let valid_bare = !trimmed.is_empty()
+            && trimmed.len() <= 128
+            && !trimmed.contains('*')
+            && !trimmed.contains("..")
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+        if trimmed.is_empty() || trimmed.len() > 128 || !(valid_wildcard || valid_bare) {
             return Err(CoreError::Storage(format!(
                 "invalid host pattern '{host}' in plugin manifest"
             )));
@@ -242,6 +257,15 @@ fn validate_plugin_manifest(manifest: &PluginManifest) -> Result<(), CoreError> 
 }
 
 fn read_plugin_zip_manifest(zip_path: &Path) -> Result<(PluginManifest, String), CoreError> {
+    let meta = fs::metadata(zip_path).map_err(|e| {
+        CoreError::Storage(format!("failed to stat '{}': {e}", zip_path.display()))
+    })?;
+    if meta.len() > MAX_PLUGIN_TOTAL_BYTES as u64 {
+        return Err(CoreError::Storage(format!(
+            "plugin archive '{}' exceeds maximum allowed size ({MAX_PLUGIN_TOTAL_BYTES} bytes)",
+            zip_path.display()
+        )));
+    }
     let raw_zip = fs::read(zip_path).map_err(|e| {
         CoreError::Storage(format!("failed to read '{}': {e}", zip_path.display()))
     })?;
@@ -379,6 +403,7 @@ pub fn load_installed_plugins(plugins_dir: &Path) -> (Vec<InstalledPluginRecord>
     let Ok(rd) = fs::read_dir(plugins_dir) else {
         return (records, errors);
     };
+    let mut seen_ids = HashSet::new();
     for entry in rd.flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -393,7 +418,17 @@ pub fn load_installed_plugins(plugins_dir: &Path) -> (Vec<InstalledPluginRecord>
             continue;
         }
         match ingest_plugin_zip(&path) {
-            Ok(rec) => records.push(rec),
+            Ok(rec) => {
+                if seen_ids.insert(rec.manifest.id.clone()) {
+                    records.push(rec);
+                } else {
+                    errors.push(format!(
+                        "{}: duplicate plugin id '{}'",
+                        path.display(),
+                        rec.manifest.id
+                    ));
+                }
+            }
             Err(e) => errors.push(format!("{}: {e}", path.display())),
         }
     }

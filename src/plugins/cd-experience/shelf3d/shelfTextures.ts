@@ -363,7 +363,14 @@ export function drawAlbumSpine(
   g.shadowBlur = 4;
 
   const font = '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
-  const totalLen = h / k - 84;
+  let yearReserve = 0;
+  let yearText = "";
+  if (album.year) {
+    yearText = String(album.year);
+    g.font = `700 20px ${font}`;
+    yearReserve = g.measureText(yearText).width + 24;
+  }
+  const totalLen = Math.max(80, h / k - 64 - yearReserve);
   g.font = `800 30px ${font}`;
   const artist = fitText(g, album.artist.toUpperCase(), totalLen * 0.44);
   g.fillStyle = "#ffffff";
@@ -375,10 +382,13 @@ export function drawAlbumSpine(
   const title = fitText(g, album.title, Math.max(40, totalLen - used - 22));
   g.fillText(title, 40 + used + 16, 1);
 
-  if (album.year) {
+  if (yearText) {
+    g.save();
+    g.textAlign = "right";
     g.font = `700 20px ${font}`;
     g.fillStyle = "rgba(255,255,255,0.58)";
-    g.fillText(String(album.year), h / k - 64, 1);
+    g.fillText(yearText, h / k - 24, 1);
+    g.restore();
   }
   g.restore();
 

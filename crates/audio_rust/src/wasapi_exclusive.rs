@@ -56,6 +56,10 @@ impl ExclusiveSampleFormat {
         }
     }
 
+    fn valid_bits(self) -> u32 {
+        self.bits().1 as u32
+    }
+
     fn subformat(self) -> GUID {
         match self {
             Self::F32 => KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
@@ -64,12 +68,48 @@ impl ExclusiveSampleFormat {
     }
 }
 
+struct OwnedEvent(usize);
+
+// SAFETY: Win32 event HANDLEs can be signaled and closed from any thread.
+// Sharing via Arc ensures CloseHandle runs once after all users drop.
+unsafe impl Send for OwnedEvent {}
+unsafe impl Sync for OwnedEvent {}
+
+impl OwnedEvent {
+    fn from_handle(h: HANDLE) -> Self {
+        Self(h.0 as usize)
+    }
+
+    fn raw(&self) -> HANDLE {
+        HANDLE(self.0 as *mut _)
+    }
+
+    fn signal(&self) {
+        if self.0 != 0 {
+            unsafe {
+                let _ = SetEvent(HANDLE(self.0 as *mut _));
+            }
+        }
+    }
+}
+
+impl Drop for OwnedEvent {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.0 as *mut _));
+            }
+        }
+    }
+}
+
 pub struct WasapiExclusiveOutput {
     stop: Arc<AtomicBool>,
-    wake_event: usize,
+    wake_event: Arc<OwnedEvent>,
     handle: Option<JoinHandle<()>>,
     pub device_name: String,
     pub sample_rate: u32,
+    #[allow(dead_code)]
     pub sample_format_label: String,
     pub producer: rtrb::Producer<StereoFrame>,
 }
@@ -77,11 +117,7 @@ pub struct WasapiExclusiveOutput {
 impl Drop for WasapiExclusiveOutput {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if self.wake_event != 0 {
-            unsafe {
-                let _ = SetEvent(HANDLE(self.wake_event as *mut _));
-            }
-        }
+        self.wake_event.signal();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -93,7 +129,7 @@ struct OpenedExclusiveMeta {
     device_name: String,
     sample_rate: u32,
     format_label: String,
-    wake_event: usize,
+    wake_event: Arc<OwnedEvent>,
 }
 
 fn make_waveformat(sample_rate: u32, fmt: ExclusiveSampleFormat) -> WAVEFORMATEXTENSIBLE {
@@ -256,7 +292,7 @@ pub fn open_wasapi_exclusive(
             }
 
             let init_res = (|| -> Result<
-                (IAudioClient, IAudioRenderClient, HANDLE, u32, u32, ExclusiveSampleFormat, String, rtrb::Consumer<StereoFrame>, rtrb::Producer<StereoFrame>),
+                (IAudioClient, IAudioRenderClient, Arc<OwnedEvent>, u32, u32, ExclusiveSampleFormat, String, rtrb::Consumer<StereoFrame>, rtrb::Producer<StereoFrame>),
                 CoreError,
             > {
                 let (device, actual_name) = find_render_device(target_name.as_deref())?;
@@ -315,27 +351,20 @@ pub fn open_wasapi_exclusive(
                     }
                 }
 
-                let event = CreateEventW(None, false, false, None)
-                    .map_err(|e| CoreError::Audio(format!("CreateEventW failed: {e}")))?;
-                if let Err(e) = audio_client.SetEventHandle(event) {
-                    let _ = CloseHandle(event);
+                let event = Arc::new(OwnedEvent::from_handle(
+                    CreateEventW(None, false, false, None)
+                        .map_err(|e| CoreError::Audio(format!("CreateEventW failed: {e}")))?,
+                ));
+                if let Err(e) = audio_client.SetEventHandle(event.raw()) {
                     return Err(CoreError::Audio(format!("SetEventHandle failed: {e}")));
                 }
 
-                let buffer_frames = match audio_client.GetBufferSize() {
-                    Ok(n) => n,
-                    Err(e) => {
-                        let _ = CloseHandle(event);
-                        return Err(CoreError::Audio(format!("GetBufferSize failed: {e}")));
-                    }
-                };
-                let render_client: IAudioRenderClient = match audio_client.GetService() {
-                    Ok(rc) => rc,
-                    Err(e) => {
-                        let _ = CloseHandle(event);
-                        return Err(CoreError::Audio(format!("IAudioRenderClient failed: {e}")));
-                    }
-                };
+                let buffer_frames = audio_client
+                    .GetBufferSize()
+                    .map_err(|e| CoreError::Audio(format!("GetBufferSize failed: {e}")))?;
+                let render_client: IAudioRenderClient = audio_client
+                    .GetService()
+                    .map_err(|e| CoreError::Audio(format!("IAudioRenderClient failed: {e}")))?;
 
                 // Pre-fill silence buffer before Start()
                 if let Ok(ptr) = render_client.GetBuffer(buffer_frames) {
@@ -344,10 +373,9 @@ pub fn open_wasapi_exclusive(
                     let _ = render_client.ReleaseBuffer(buffer_frames, 0);
                 }
 
-                if let Err(e) = audio_client.Start() {
-                    let _ = CloseHandle(event);
-                    return Err(CoreError::Audio(format!("WASAPI Start failed: {e}")));
-                }
+                audio_client
+                    .Start()
+                    .map_err(|e| CoreError::Audio(format!("WASAPI Start failed: {e}")))?;
 
                 let ring_capacity = (sample_rate as usize) * 3;
                 let (producer, consumer) = rtrb::RingBuffer::<StereoFrame>::new(ring_capacity);
@@ -398,6 +426,9 @@ pub fn open_wasapi_exclusive(
             if let Ok(mut fmt_name) = shared.output_sample_format.lock() {
                 *fmt_name = sample_fmt.label().to_string();
             }
+            shared
+                .output_bit_depth
+                .store(sample_fmt.valid_bits(), Ordering::Release);
             if let Ok(mut mode_name) = shared.output_mode.lock() {
                 *mode_name = "WASAPI Exclusive".to_string();
             }
@@ -407,7 +438,7 @@ pub fn open_wasapi_exclusive(
                 device_name: actual_name,
                 sample_rate,
                 format_label: sample_fmt.label().to_string(),
-                wake_event: event.0 as usize,
+                wake_event: Arc::clone(&event),
             }));
 
             let rebuffer_min = (sample_rate as usize) / 2;
@@ -422,7 +453,7 @@ pub fn open_wasapi_exclusive(
             let mut f32_buf = vec![0.0f32; (buffer_frames as usize) * 2];
 
             while !stop_thread.load(Ordering::Acquire) {
-                let wait = WaitForSingleObject(event, 200);
+                let wait = WaitForSingleObject(event.raw(), 200);
                 if stop_thread.load(Ordering::Acquire) {
                     break;
                 }
@@ -466,7 +497,7 @@ pub fn open_wasapi_exclusive(
             let _ = audio_client.Stop();
             drop(render_client);
             drop(audio_client);
-            let _ = CloseHandle(event);
+            drop(event);
             CoUninitialize();
         })
         .map_err(|e| CoreError::Audio(format!("failed to spawn WASAPI exclusive thread: {e}")))?;

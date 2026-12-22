@@ -1,4 +1,4 @@
-use std::f32::consts::PI;
+use std::f64::consts::PI;
 use tonedeaf_core::traits::{EqChannel, EqFilterType, ParametricBand, MAX_PARAMETRIC_BANDS};
 
 pub const EQ_FREQUENCIES: [f32; 10] = [
@@ -7,11 +7,11 @@ pub const EQ_FREQUENCIES: [f32; 10] = [
 
 #[derive(Debug, Clone, Copy)]
 struct BiquadCoeffs {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
 }
 
 impl Default for BiquadCoeffs {
@@ -28,17 +28,30 @@ impl Default for BiquadCoeffs {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct BiquadChannelState {
-    z1: f32,
-    z2: f32,
+    z1: f64,
+    z2: f64,
 }
 
 impl BiquadChannelState {
     #[inline]
     fn process(&mut self, x: f32, c: &BiquadCoeffs) -> f32 {
-        let y = c.b0 * x + self.z1;
-        self.z1 = c.b1 * x - c.a1 * y + self.z2;
-        self.z2 = c.b2 * x - c.a2 * y;
-        y
+        if !x.is_finite() {
+            self.z1 = 0.0;
+            self.z2 = 0.0;
+            return 0.0;
+        }
+        let xf = x as f64;
+        let y = c.b0 * xf + self.z1;
+        let z1 = c.b1 * xf - c.a1 * y + self.z2;
+        let z2 = c.b2 * xf - c.a2 * y;
+        if !y.is_finite() || !z1.is_finite() || !z2.is_finite() {
+            self.z1 = 0.0;
+            self.z2 = 0.0;
+            return 0.0;
+        }
+        self.z1 = if z1.abs() < 1e-24 { 0.0 } else { z1 };
+        self.z2 = if z2.abs() < 1e-24 { 0.0 } else { z2 };
+        y as f32
     }
 }
 
@@ -49,7 +62,12 @@ fn compute_biquad(
     gain_db: f32,
     q: f32,
 ) -> BiquadCoeffs {
-    if sample_rate <= 0.0 {
+    if !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || !freq_hz.is_finite()
+        || !q.is_finite()
+        || !gain_db.is_finite()
+    {
         return BiquadCoeffs::default();
     }
     let bypass_at_zero = matches!(
@@ -60,10 +78,11 @@ fn compute_biquad(
         return BiquadCoeffs::default();
     }
 
-    let safe_freq = freq_hz.min(sample_rate * 0.45).max(10.0);
-    let safe_q = q.clamp(0.1, 18.0);
-    let a = 10.0f32.powf(gain_db.clamp(-24.0, 24.0) / 40.0);
-    let w0 = 2.0 * PI * safe_freq / sample_rate;
+    let sr = sample_rate as f64;
+    let safe_freq = (freq_hz as f64).min(sr * 0.45).max(10.0);
+    let safe_q = (q as f64).clamp(0.1, 18.0);
+    let a = 10.0f64.powf((gain_db as f64).clamp(-24.0, 24.0) / 40.0);
+    let w0 = 2.0 * PI * safe_freq / sr;
     let (sin_w0, cos_w0) = w0.sin_cos();
     let alpha = sin_w0 / (2.0 * safe_q);
 
@@ -124,6 +143,10 @@ fn compute_biquad(
         ),
     };
 
+    if !a0.is_finite() || a0.abs() < 1e-18 {
+        return BiquadCoeffs::default();
+    }
+
     BiquadCoeffs {
         b0: b0 / a0,
         b1: b1 / a0,
@@ -143,6 +166,7 @@ pub struct StereoEqualizer {
     right: [BiquadChannelState; MAX_PARAMETRIC_BANDS],
     active_count: usize,
     preamp_linear: f32,
+    was_parametric: bool,
     pub enabled: bool,
 }
 
@@ -156,22 +180,33 @@ impl StereoEqualizer {
             right: [BiquadChannelState::default(); MAX_PARAMETRIC_BANDS],
             active_count: 10,
             preamp_linear: 1.0,
+            was_parametric: false,
             enabled: false,
         }
     }
 
     pub fn update_gains(&mut self, enabled: bool, gains_db: &[f32; 10]) {
+        let mode_changed = self.was_parametric;
+        self.was_parametric = false;
         self.enabled = enabled;
         self.preamp_linear = 1.0;
         self.active_count = 10;
         for (i, &freq) in EQ_FREQUENCIES.iter().enumerate() {
-            let gain = gains_db[i].clamp(-12.0, 12.0);
+            let gain = if gains_db[i].is_finite() {
+                gains_db[i].clamp(-12.0, 12.0)
+            } else {
+                0.0
+            };
             let (kind, q) = match i {
                 0 => (EqFilterType::LowShelf, 0.707),
                 9 => (EqFilterType::HighShelf, 0.707),
                 _ => (EqFilterType::Peaking, 1.414),
             };
             self.coeffs[i] = compute_biquad(kind, freq, self.sample_rate, gain, q);
+            if mode_changed || self.channels[i] != EqChannel::Stereo {
+                self.left[i] = BiquadChannelState::default();
+                self.right[i] = BiquadChannelState::default();
+            }
             self.channels[i] = EqChannel::Stereo;
         }
         for i in 10..MAX_PARAMETRIC_BANDS {
@@ -183,8 +218,14 @@ impl StereoEqualizer {
     }
 
     pub fn update_parametric(&mut self, enabled: bool, preamp_db: f32, bands: &[ParametricBand]) {
+        let mode_changed = !self.was_parametric;
+        self.was_parametric = true;
         self.enabled = enabled;
-        self.preamp_linear = 10.0f32.powf(preamp_db.clamp(-24.0, 12.0) / 20.0);
+        self.preamp_linear = if preamp_db.is_finite() {
+            10.0f32.powf(preamp_db.clamp(-24.0, 12.0) / 20.0)
+        } else {
+            1.0
+        };
         let mut count = 0usize;
         for band in bands.iter() {
             if !band.enabled {
@@ -200,6 +241,10 @@ impl StereoEqualizer {
                 band.gain_db,
                 band.q,
             );
+            if mode_changed || self.channels[count] != band.channel {
+                self.left[count] = BiquadChannelState::default();
+                self.right[count] = BiquadChannelState::default();
+            }
             self.channels[count] = band.channel;
             count += 1;
         }
@@ -253,6 +298,9 @@ pub fn compute_replaygain_linear(gain_db: f32, peak: Option<f32>) -> f32 {
 /// Transparent soft knee limiter preventing digital clipping when ReplayGain + EQ boost exceed 0 dBFS.
 #[inline]
 pub fn soft_limit(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
     const THRESHOLD: f32 = 0.92;
     const HEADROOM: f32 = 0.079;
     let abs = x.abs();
@@ -284,7 +332,7 @@ mod tests {
         let mut peak_in = 0.0f32;
         let mut peak_out = 0.0f32;
         for n in 0..9600 {
-            let s = 0.2 * (2.0 * PI * 20.0 * n as f32 / 48_000.0).sin();
+            let s = 0.2 * (2.0 * std::f32::consts::PI * 20.0 * n as f32 / 48_000.0).sin();
             peak_in = peak_in.max(s.abs());
             let [l, _] = boost_eq.process_stereo(s, s);
             if n > 4800 {
@@ -320,7 +368,7 @@ mod tests {
         let mut max_l = 0.0f32;
         let mut max_r = 0.0f32;
         for n in 0..4800 {
-            let s = 0.2 * (2.0 * PI * 1000.0 * n as f32 / 48_000.0).sin();
+            let s = 0.2 * (2.0 * std::f32::consts::PI * 1000.0 * n as f32 / 48_000.0).sin();
             let [ol, or] = eq_ch.process_stereo(s, s);
             if n > 2400 {
                 max_l = max_l.max(ol.abs());
@@ -346,7 +394,7 @@ mod tests {
         );
         let mut max_lp = 0.0f32;
         for n in 0..4800 {
-            let s = 0.5 * (2.0 * PI * 10_000.0 * n as f32 / 48_000.0).sin();
+            let s = 0.5 * (2.0 * std::f32::consts::PI * 10_000.0 * n as f32 / 48_000.0).sin();
             let [ol, _] = eq_lp.process_stereo(s, s);
             if n > 2400 {
                 max_lp = max_lp.max(ol.abs());
@@ -364,5 +412,86 @@ mod tests {
         assert!((soft_limit(0.5) - 0.5).abs() < 1e-6);
         assert!(soft_limit(4.0) < 1.0);
         assert!(soft_limit(-4.0) > -1.0);
+        assert_eq!(soft_limit(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn high_sr_lowpass_f64_precision_and_nan_safety() {
+        // At 384 kHz / 10 Hz, f32 cos(w0) collapses to 1.0 and mutes LowPass.
+        // With f64 coefficients + state, DC passes cleanly at unity.
+        let mut eq = StereoEqualizer::new(384_000);
+        eq.update_parametric(
+            true,
+            0.0,
+            &[ParametricBand {
+                enabled: true,
+                filter_type: EqFilterType::LowPass,
+                freq_hz: 10.0,
+                gain_db: 0.0,
+                q: 0.707,
+                channel: EqChannel::Stereo,
+            }],
+        );
+        let mut last = 0.0f32;
+        for _ in 0..100_000 {
+            last = eq.process_stereo(1.0, 1.0)[0];
+        }
+        assert!(
+            (last - 1.0).abs() < 0.02,
+            "expected 384kHz/10Hz LP DC gain near 1.0, got {last}"
+        );
+
+        // NaN sample or NaN gain must not permanently poison state.
+        let _ = eq.process_stereo(f32::NAN, 0.5);
+        let out = eq.process_stereo(0.25, 0.25);
+        assert!(out[0].is_finite() && out[1].is_finite());
+
+        let mut eq2 = StereoEqualizer::new(48_000);
+        eq2.update_parametric(
+            true,
+            f32::NAN,
+            &[ParametricBand {
+                enabled: true,
+                filter_type: EqFilterType::Peaking,
+                freq_hz: 1000.0,
+                gain_db: f32::NAN,
+                q: f32::NAN,
+                channel: EqChannel::Stereo,
+            }],
+        );
+        let out2 = eq2.process_stereo(0.5, -0.5);
+        assert!((out2[0] - 0.5).abs() < 1e-6);
+        assert!((out2[1] + 0.5).abs() < 1e-6);
+
+        // Switching channel routing must reset stale delay state.
+        eq.update_parametric(
+            true,
+            0.0,
+            &[ParametricBand {
+                enabled: true,
+                filter_type: EqFilterType::Peaking,
+                freq_hz: 1000.0,
+                gain_db: 12.0,
+                q: 1.0,
+                channel: EqChannel::Left,
+            }],
+        );
+        for _ in 0..128 {
+            let _ = eq.process_stereo(0.8, 0.8);
+        }
+        eq.update_parametric(
+            true,
+            0.0,
+            &[ParametricBand {
+                enabled: true,
+                filter_type: EqFilterType::Peaking,
+                freq_hz: 1000.0,
+                gain_db: 0.0,
+                q: 1.0,
+                channel: EqChannel::Right,
+            }],
+        );
+        let after = eq.process_stereo(0.0, 0.0);
+        assert_eq!(after, [0.0, 0.0]);
     }
 }

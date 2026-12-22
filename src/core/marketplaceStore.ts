@@ -116,6 +116,9 @@ export const useMarketplaceStore = create<MarketplaceState>((set, get) => ({
         entry,
       });
       await useSkinStore.getState().refreshSkins();
+      if (entry.id === useSkinStore.getState().activeSkinId) {
+        await useSkinStore.getState().refreshActiveSkinCss();
+      }
       get().syncInstalledBadges(useSkinStore.getState().skins);
       set({ installingId: null });
       return summary;
@@ -191,6 +194,9 @@ export const useMarketplaceStore = create<MarketplaceState>((set, get) => ({
       get().syncInstalledBadges(useSkinStore.getState().skins);
       await useSkinStore.getState().setActiveSkin(summary.id);
     } catch (e) {
+      void invoke("cmd_marketplace_discard_staged_skin", {
+        stagedPath: pending.staged_path,
+      }).catch(() => {});
       set({ error: String(e), confirmingRepo: false, pendingRepoInstall: null });
     }
   },

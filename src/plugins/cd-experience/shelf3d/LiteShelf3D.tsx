@@ -125,15 +125,23 @@ export default function LiteShelf3D({
     return "auto";
   });
   const [webglUnavailable, setWebglUnavailable] = useState(false);
-  const [openAlbumIndex, setOpenAlbumIndex] = useState<number | null>(null);
+  const [openAlbumId, setOpenAlbumId] = useState<number | null>(null);
   const [hoveredInfo, setHoveredInfo] = useState<AlbumSummary | null>(null);
 
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const jumpRef = useRef<((label: string) => void) | null>(null);
+  const rebuildLayoutRef = useRef<(() => void) | null>(null);
+  const updatePlayingLedRef = useRef<((nextId: number | null) => void) | null>(null);
   const playingIdRef = useRef<number | null>(currentAlbumId);
   const contextMenuRef = useRef(onAlbumContextMenu);
   contextMenuRef.current = onAlbumContextMenu;
+  const albumsRef = useRef(albums);
+  albumsRef.current = albums;
+  const sortModeRef = useRef(sortMode);
+  sortModeRef.current = sortMode;
+  const coverDirRef = useRef(coverDir);
+  coverDirRef.current = coverDir;
 
   const persistLook = (next: ShelfLookId) => {
     setLook(next);
@@ -154,6 +162,8 @@ export default function LiteShelf3D({
   };
 
   const showDividers = sortMode === "title" || sortMode === "artist" || sortMode === "year";
+  const showDividersRef = useRef(showDividers);
+  showDividersRef.current = showDividers;
 
   const dividerLabels = useMemo(() => {
     if (!showDividers) return [];
@@ -171,7 +181,12 @@ export default function LiteShelf3D({
 
   useEffect(() => {
     playingIdRef.current = currentAlbumId;
+    updatePlayingLedRef.current?.(currentAlbumId);
   }, [currentAlbumId]);
+
+  useEffect(() => {
+    rebuildLayoutRef.current?.();
+  }, [albums, sortMode, showDividers, coverDir]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -288,7 +303,18 @@ export default function LiteShelf3D({
     const slots: CaseSlot[] = [];
     const hitMeshes: THREE.Mesh[] = [];
     const dividerYMap = new Map<string, number>();
+    const layoutDisposables: { dispose: () => void }[] = [];
+    const trackLayout = <T extends { dispose: () => void }>(obj: T): T => {
+      layoutDisposables.push(obj);
+      return obj;
+    };
+    const slotCoverImgs = new Map<number, HTMLImageElement | null>();
 
+    let layoutGen = 0;
+    let lastLayoutWidth = 0;
+    let lastViewW = 0;
+    let lastViewH = 0;
+    let lastPlayingId: number | null = playingIdRef.current;
     let shelfWidth = 92;
     let totalHeight = 60;
     let maxScroll = 0;
@@ -305,19 +331,35 @@ export default function LiteShelf3D({
     const unitPlaneGeo = track(new THREE.PlaneGeometry(1, 1));
 
     const buildLayout = (viewW: number, viewH: number) => {
-      // Clear previous shelf layout meshes (keep shared geometries/materials)
+      const curAlbums = albumsRef.current;
+      const curSort = sortModeRef.current;
+      const curShowDividers = showDividersRef.current;
+      const curCoverDir = coverDirRef.current;
+
+      layoutGen += 1;
+      const gen = layoutGen;
+      lastViewW = viewW;
+      lastViewH = viewH;
+
+      // Clear & dispose previous shelf layout meshes (keep shared geometries/materials)
       while (shelfRoot.children.length > 0) {
         shelfRoot.remove(shelfRoot.children[0]);
       }
+      for (const d of layoutDisposables) d.dispose();
+      layoutDisposables.length = 0;
       slots.length = 0;
       hitMeshes.length = 0;
       dividerYMap.clear();
+      slotCoverImgs.clear();
+      hoveredSlot = null;
+      lastPlayingId = playingIdRef.current;
 
       const aspect = Math.max(0.8, viewW / Math.max(1, viewH));
       const visH = 2 * BASE_CAM_DIST * Math.tan(THREE.MathUtils.degToRad(CAM_FOV / 2));
       const visW = visH * aspect;
       // Fit both left and right walnut bookcase walls cleanly inside the viewport (~5% margin)
       shelfWidth = Math.max(46, Math.min(132, visW * 0.9));
+      lastLayoutWidth = shelfWidth;
       const innerW = shelfWidth - 5.2;
 
       type RowToken =
@@ -326,9 +368,9 @@ export default function LiteShelf3D({
 
       const tokens: RowToken[] = [];
       const seenLabels = new Set<string>();
-      albums.forEach((album, idx) => {
-        if (showDividers) {
-          const label = getBucketLabel(album, sortMode);
+      curAlbums.forEach((album, idx) => {
+        if (curShowDividers) {
+          const label = getBucketLabel(album, curSort);
           if (!seenLabels.has(label)) {
             seenLabels.add(label);
             tokens.push({ kind: "divider", label, w: DIVIDER_W + DIVIDER_GAP * 2 });
@@ -360,13 +402,13 @@ export default function LiteShelf3D({
       const wallCenterY = (topExtentY + bottomExtentY) / 2;
 
       // Bookcase back panel
-      const backGeo = track(new THREE.PlaneGeometry(shelfWidth + 3.2, totalHeight + 2));
+      const backGeo = trackLayout(new THREE.PlaneGeometry(shelfWidth + 3.2, totalHeight + 2));
       const backMesh = new THREE.Mesh(backGeo, backMat);
       backMesh.position.set(0, wallCenterY, -CASE_D / 2 - 1.2);
       shelfRoot.add(backMesh);
 
       // Bookcase side cheeks
-      const sideGeo = track(new RoundedBoxGeometry(2.2, totalHeight + 1.5, CASE_D + 3.5, 2, 0.35));
+      const sideGeo = trackLayout(new RoundedBoxGeometry(2.2, totalHeight + 1.5, CASE_D + 3.5, 2, 0.35));
       for (const sx of [-shelfWidth / 2 - 0.8, shelfWidth / 2 + 0.8]) {
         const side = new THREE.Mesh(sideGeo, woodMat);
         side.position.set(sx, wallCenterY, 0.5);
@@ -374,9 +416,9 @@ export default function LiteShelf3D({
       }
 
       // Shelf boards + brass LED strips + cases
-      const boardGeo = track(new RoundedBoxGeometry(shelfWidth + 1.2, BOARD_H, CASE_D + 3.6, 2, 0.3));
-      const ledBarGeo = track(new THREE.BoxGeometry(innerW + 1, 0.24, 0.5));
-      const brassCapGeo = track(new THREE.BoxGeometry(innerW + 1.6, 0.45, 0.9));
+      const boardGeo = trackLayout(new RoundedBoxGeometry(shelfWidth + 1.2, BOARD_H, CASE_D + 3.6, 2, 0.3));
+      const ledBarGeo = trackLayout(new THREE.BoxGeometry(innerW + 1, 0.24, 0.5));
+      const brassCapGeo = trackLayout(new THREE.BoxGeometry(innerW + 1.6, 0.45, 0.9));
 
       // Top ceiling walnut board + warm brass LED bar framing Row 0
       const roofBoard = new THREE.Mesh(boardGeo, woodMat);
@@ -424,8 +466,8 @@ export default function LiteShelf3D({
 
         for (const tok of row) {
           if (tok.kind === "divider") {
-            const divTex = track(createDividerTexture(tok.label, theme));
-            const divMat = track(
+            const divTex = trackLayout(createDividerTexture(tok.label, theme));
+            const divMat = trackLayout(
               new THREE.MeshStandardMaterial({
                 map: divTex,
                 roughness: 0.85,
@@ -472,12 +514,13 @@ export default function LiteShelf3D({
           const spineCanvas = document.createElement("canvas");
           spineCanvas.width = SPINE_PX[0];
           spineCanvas.height = SPINE_PX[1];
-          const cached = getCachedCover(coverDir, album.cover_hash, 300);
+          const cached = getCachedCover(curCoverDir, album.cover_hash, 300);
+          slotCoverImgs.set(album.id, cached ?? null);
           drawAlbumSpine(spineCanvas, album, cached, album.id === playingIdRef.current);
 
-          const spineTex = track(new THREE.CanvasTexture(spineCanvas));
+          const spineTex = trackLayout(new THREE.CanvasTexture(spineCanvas));
           spineTex.colorSpace = THREE.SRGBColorSpace;
-          const spineMat = track(
+          const spineMat = trackLayout(
             new THREE.MeshStandardMaterial({
               map: spineTex,
               roughness: 0.34,
@@ -490,7 +533,7 @@ export default function LiteShelf3D({
           grp.add(spinePlane);
 
           // Front cover art plane (faces +X so rotating ry=-Math.PI/2 brings cover forward!)
-          const coverMat = track(
+          const coverMat = trackLayout(
             new THREE.MeshStandardMaterial({
               color: 0xffffff,
               roughness: 0.22,
@@ -499,7 +542,7 @@ export default function LiteShelf3D({
           );
           let coverTex: THREE.Texture | null = null;
           if (cached) {
-            const imgTex = track(new THREE.Texture(cached));
+            const imgTex = trackLayout(new THREE.Texture(cached));
             imgTex.colorSpace = THREE.SRGBColorSpace;
             imgTex.needsUpdate = true;
             coverTex = imgTex;
@@ -562,14 +605,15 @@ export default function LiteShelf3D({
 
           // Async cover load (never blocks first frame)
           if (!cached && album.cover_hash) {
-            void loadCoverImage(coverDir, album.cover_hash, 300).then((img) => {
-              if (disposed || !img) return;
+            void loadCoverImage(curCoverDir, album.cover_hash, 300).then((img) => {
+              if (disposed || gen !== layoutGen || !img) return;
+              slotCoverImgs.set(slot.album.id, img);
               drawAlbumSpine(slot.spineCanvas, slot.album, img, slot.album.id === playingIdRef.current);
               slot.spineTex.needsUpdate = true;
               const tex = new THREE.Texture(img);
               tex.colorSpace = THREE.SRGBColorSpace;
               tex.needsUpdate = true;
-              disposables.push(tex);
+              layoutDisposables.push(tex);
               slot.coverTex = tex;
               slot.coverMat.map = tex;
               slot.coverMat.needsUpdate = true;
@@ -604,7 +648,12 @@ export default function LiteShelf3D({
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      buildLayout(w, h);
+      const aspect = Math.max(0.8, w / Math.max(1, h));
+      const visH = 2 * BASE_CAM_DIST * Math.tan(THREE.MathUtils.degToRad(CAM_FOV / 2));
+      const nextShelfW = Math.max(46, Math.min(132, visH * aspect * 0.9));
+      if (slots.length === 0 || Math.abs(nextShelfW - lastLayoutWidth) >= 0.5) {
+        buildLayout(w, h);
+      }
       updateCamera();
       scheduleRender();
     };
@@ -729,7 +778,7 @@ export default function LiteShelf3D({
     const onClick = (e: MouseEvent) => {
       const slot = pickSlot(e.clientX, e.clientY);
       if (slot) {
-        setOpenAlbumIndex(slot.albumIndex);
+        setOpenAlbumId(slot.album.id);
       }
     };
 
@@ -758,6 +807,29 @@ export default function LiteShelf3D({
       scheduleRender();
     };
 
+    rebuildLayoutRef.current = () => {
+      if (disposed || lastViewW <= 0 || lastViewH <= 0) return;
+      buildLayout(lastViewW, lastViewH);
+      updateCamera();
+      scheduleRender();
+    };
+
+    updatePlayingLedRef.current = (nextId: number | null) => {
+      if (disposed || nextId === lastPlayingId) return;
+      const prevId = lastPlayingId;
+      lastPlayingId = nextId;
+      let changed = false;
+      for (const slot of slots) {
+        if (slot.album.id === prevId || slot.album.id === nextId) {
+          const img = slotCoverImgs.get(slot.album.id) ?? getCachedCover(coverDirRef.current, slot.album.cover_hash, 300);
+          drawAlbumSpine(slot.spineCanvas, slot.album, img, slot.album.id === nextId);
+          slot.spineTex.needsUpdate = true;
+          changed = true;
+        }
+      }
+      if (changed) scheduleRender();
+    };
+
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerleave", onPointerLeave);
     canvas.addEventListener("click", onClick);
@@ -773,15 +845,18 @@ export default function LiteShelf3D({
       if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
       jumpRef.current = null;
+      rebuildLayoutRef.current = null;
+      updatePlayingLedRef.current = null;
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerleave", onPointerLeave);
       canvas.removeEventListener("click", onClick);
       canvas.removeEventListener("contextmenu", onContextMenu);
       canvas.removeEventListener("wheel", onWheel);
+      for (const d of layoutDisposables) d.dispose();
       for (const d of disposables) d.dispose();
       renderer.dispose();
     };
-  }, [albums, sortMode, showDividers, look, quality, coverDir]);
+  }, [look, quality]);
 
   if (webglUnavailable) {
     return (
@@ -795,12 +870,13 @@ export default function LiteShelf3D({
     );
   }
 
-  const openAlbum = openAlbumIndex !== null ? albums[openAlbumIndex] ?? null : null;
+  const openAlbumIndex = openAlbumId !== null ? albums.findIndex((a) => a.id === openAlbumId) : -1;
+  const openAlbum = openAlbumIndex >= 0 ? albums[openAlbumIndex] ?? null : null;
 
   return (
     <div
       ref={hostRef}
-      className="relative h-[calc(100vh-195px)] min-h-[420px] w-full overflow-hidden rounded-xl border"
+      className="relative h-full min-h-[320px] w-full flex-1 overflow-hidden rounded-xl border"
       style={{
         borderColor: "var(--border-subtle)",
         backgroundColor: SHELF_THEMES[look].bgCss,
@@ -873,19 +949,19 @@ export default function LiteShelf3D({
       {openAlbum && (
         <OpenJewelCase3D
           album={openAlbum}
-          onClose={() => setOpenAlbumIndex(null)}
+          onClose={() => setOpenAlbumId(null)}
           onOpenAlbumPage={(id) => {
-            setOpenAlbumIndex(null);
+            setOpenAlbumId(null);
             onOpenAlbum(id);
           }}
           onPrev={
-            openAlbumIndex !== null && openAlbumIndex > 0
-              ? () => setOpenAlbumIndex(openAlbumIndex - 1)
+            openAlbumIndex > 0
+              ? () => setOpenAlbumId(albums[openAlbumIndex - 1].id)
               : undefined
           }
           onNext={
-            openAlbumIndex !== null && openAlbumIndex < albums.length - 1
-              ? () => setOpenAlbumIndex(openAlbumIndex + 1)
+            openAlbumIndex >= 0 && openAlbumIndex < albums.length - 1
+              ? () => setOpenAlbumId(albums[openAlbumIndex + 1].id)
               : undefined
           }
         />

@@ -289,6 +289,30 @@ export function EqualizerPanel({ compact = false, onClose }: EqualizerPanelProps
     null,
   );
   const [showSignalPathInCompact, setShowSignalPathInCompact] = useState(false);
+  const [cellDrafts, setCellDrafts] = useState<Record<string, string>>({});
+
+  const commitBandCell = (
+    idx: number,
+    field: "freq_hz" | "gain_db" | "q",
+    raw: string,
+  ) => {
+    const key = `${idx}:${field}`;
+    setCellDrafts((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    const v = Number(raw);
+    if (!Number.isFinite(v)) return;
+    if (field === "freq_hz") {
+      updateBand(idx, { freq_hz: Math.max(10, Math.min(22000, v)) });
+    } else if (field === "gain_db") {
+      updateBand(idx, { gain_db: Math.max(-24, Math.min(24, Number(v.toFixed(1)))) });
+    } else {
+      updateBand(idx, { q: Math.max(0.1, Math.min(18, Number(v.toFixed(2)))) });
+    }
+  };
 
   useEffect(() => {
     if (audiophileMode && autoeqPresets.length === 0) {
@@ -530,12 +554,26 @@ export function EqualizerPanel({ compact = false, onClose }: EqualizerPanelProps
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!presetName.trim()) return;
+            const trimmed = presetName.trim();
+            if (!trimmed) return;
+            const collidesBuiltin =
+              effectiveMode === "parametric"
+                ? autoeqPresets.some((p) => p.name.toLowerCase() === trimmed.toLowerCase())
+                : Object.keys(EQ_BUILTIN_PRESETS).some(
+                    (k) => k.toLowerCase() === trimmed.toLowerCase(),
+                  );
+            if (collidesBuiltin) {
+              setFeedback({
+                kind: "warn",
+                text: `"${trimmed}" matches a built-in preset name. Please choose a different name.`,
+              });
+              return;
+            }
             if (effectiveMode === "parametric") {
-              await saveParametricPreset(presetName.trim(), eqPreampDb, parametricBands);
+              await saveParametricPreset(trimmed, eqPreampDb, parametricBands);
             } else {
-              await saveEqPreset(presetName.trim(), eqGains);
-              await setEq(true, eqGains, presetName.trim());
+              await saveEqPreset(trimmed, eqGains);
+              await setEq(true, eqGains, trimmed);
             }
             setSavingPreset(false);
           }}
@@ -1132,11 +1170,15 @@ export function EqualizerPanel({ compact = false, onClose }: EqualizerPanelProps
                     min={10}
                     max={22000}
                     step={1}
-                    value={Math.round(b.freq_hz)}
+                    value={cellDrafts[`${idx}:freq_hz`] ?? String(Math.round(b.freq_hz))}
                     onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v)) {
-                        updateBand(idx, { freq_hz: Math.max(10, Math.min(22000, v)) });
+                      const v = e.target.value;
+                      setCellDrafts((prev) => ({ ...prev, [`${idx}:freq_hz`]: v }));
+                    }}
+                    onBlur={(e) => commitBandCell(idx, "freq_hz", e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
                       }
                     }}
                     className="w-full rounded border px-1.5 py-0.5 font-mono text-[11px] tabular-nums outline-none"
@@ -1152,13 +1194,15 @@ export function EqualizerPanel({ compact = false, onClose }: EqualizerPanelProps
                     max={24}
                     step={0.1}
                     disabled={!usesGain}
-                    value={usesGain ? b.gain_db : 0}
+                    value={usesGain ? (cellDrafts[`${idx}:gain_db`] ?? String(b.gain_db)) : "0"}
                     onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v)) {
-                        updateBand(idx, {
-                          gain_db: Math.max(-24, Math.min(24, Number(v.toFixed(1)))),
-                        });
+                      const v = e.target.value;
+                      setCellDrafts((prev) => ({ ...prev, [`${idx}:gain_db`]: v }));
+                    }}
+                    onBlur={(e) => commitBandCell(idx, "gain_db", e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
                       }
                     }}
                     className="w-full rounded border px-1.5 py-0.5 font-mono text-[11px] tabular-nums outline-none disabled:opacity-40"
@@ -1173,11 +1217,15 @@ export function EqualizerPanel({ compact = false, onClose }: EqualizerPanelProps
                     min={0.1}
                     max={18}
                     step={0.05}
-                    value={b.q}
+                    value={cellDrafts[`${idx}:q`] ?? String(b.q)}
                     onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v)) {
-                        updateBand(idx, { q: Math.max(0.1, Math.min(18, Number(v.toFixed(2)))) });
+                      const v = e.target.value;
+                      setCellDrafts((prev) => ({ ...prev, [`${idx}:q`]: v }));
+                    }}
+                    onBlur={(e) => commitBandCell(idx, "q", e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
                       }
                     }}
                     className="w-full rounded border px-1.5 py-0.5 font-mono text-[11px] tabular-nums outline-none"

@@ -199,6 +199,9 @@ export function SettingsView() {
   } = useLibraryStore();
   const {
     plugins,
+    loading: pluginLoading,
+    error: pluginError,
+    clearError: clearPluginError,
     networkSettings,
     networkLog,
     setPluginEnabled,
@@ -209,6 +212,8 @@ export function SettingsView() {
     clearNetworkLog,
   } = usePluginStore();
   const [allowlistDrafts, setAllowlistDrafts] = useState<Record<string, string>>({});
+  const [crossfadeDraft, setCrossfadeDraft] = useState<number | null>(null);
+  const [speedDraft, setSpeedDraft] = useState<number | null>(null);
 
   const {
     setActiveSection,
@@ -649,9 +654,13 @@ export function SettingsView() {
                       min={0}
                       max={12000}
                       step={500}
-                      value={crossfadeMs}
+                      value={crossfadeDraft ?? crossfadeMs}
                       ariaLabel="Crossfade duration"
-                      onChange={(v) => void setAudioPrefs({ crossfade_ms: Math.round(v) })}
+                      onChange={(v) => setCrossfadeDraft(Math.round(v))}
+                      onChangeEnd={(v) => {
+                        setCrossfadeDraft(null);
+                        void setAudioPrefs({ crossfade_ms: Math.round(v) });
+                      }}
                     />
                   </div>
                 </div>
@@ -663,7 +672,7 @@ export function SettingsView() {
                   <div>
                     <span className="text-sm">Playback Speed</span>
                     <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                      Change speed without changing pitch ({playbackSpeed.toFixed(2)}x).
+                      Change speed without changing pitch ({(speedDraft ?? playbackSpeed).toFixed(2)}x).
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -672,9 +681,13 @@ export function SettingsView() {
                         min={0.5}
                         max={2.0}
                         step={0.05}
-                        value={playbackSpeed}
+                        value={speedDraft ?? playbackSpeed}
                         ariaLabel="Playback speed"
-                        onChange={(v) => void setAudioPrefs({ playback_speed: Number(v.toFixed(2)) })}
+                        onChange={(v) => setSpeedDraft(Number(v.toFixed(2)))}
+                        onChangeEnd={(v) => {
+                          setSpeedDraft(null);
+                          void setAudioPrefs({ playback_speed: Number(v.toFixed(2)) });
+                        }}
                       />
                     </div>
                     {Math.abs(playbackSpeed - 1.0) > 0.01 && (
@@ -785,7 +798,13 @@ export function SettingsView() {
                       </div>
                       <ToggleSwitch
                         checked={audiophileMode}
-                        onChange={(v) => void setAudioPrefs({ audiophile_mode: v })}
+                        onChange={(v) =>
+                          void setAudioPrefs(
+                            v
+                              ? { audiophile_mode: true }
+                              : { audiophile_mode: false, exclusive_mode: false },
+                          )
+                        }
                         ariaLabel="Audiophile Mode"
                       />
                     </div>
@@ -878,20 +897,19 @@ export function SettingsView() {
                       </p>
                     )}
                   </div>
-                  <div className={darkOnlyScheme ? "pointer-events-none opacity-50" : ""}>
-                    <CustomSelect<ThemeMode>
-                      value={darkOnlyScheme ? "dark" : mode}
-                      align="right"
-                      ariaLabel="Theme mode"
-                      className="w-48"
-                      options={[
-                        { value: "system", label: "Follow Windows System" },
-                        { value: "light", label: "Light" },
-                        { value: "dark", label: "Dark" },
-                      ]}
-                      onChange={(val) => setMode(val)}
-                    />
-                  </div>
+                  <CustomSelect<ThemeMode>
+                    value={darkOnlyScheme ? "dark" : mode}
+                    disabled={darkOnlyScheme}
+                    align="right"
+                    ariaLabel="Theme mode"
+                    className="w-48"
+                    options={[
+                      { value: "system", label: "Follow Windows System" },
+                      { value: "light", label: "Light" },
+                      { value: "dark", label: "Dark" },
+                    ]}
+                    onChange={(val) => setMode(val)}
+                  />
                 </div>
 
                 <div
@@ -906,22 +924,15 @@ export function SettingsView() {
                       </p>
                     )}
                   </div>
-                  <div
-                    className={
-                      activeSkin && activeSkin.id !== "clean"
-                        ? "pointer-events-none opacity-50"
-                        : ""
-                    }
-                  >
-                    <CustomSelect<ThemePalette>
-                      value={palette}
-                      align="right"
-                      ariaLabel="Colour palette"
-                      className="w-48"
-                      options={PALETTES.map((p) => ({ value: p.id, label: p.label }))}
-                      onChange={(val) => setPalette(val)}
-                    />
-                  </div>
+                  <CustomSelect<ThemePalette>
+                    value={palette}
+                    disabled={Boolean(activeSkin && activeSkin.id !== "clean")}
+                    align="right"
+                    ariaLabel="Colour palette"
+                    className="w-48"
+                    options={PALETTES.map((p) => ({ value: p.id, label: p.label }))}
+                    onChange={(val) => setPalette(val)}
+                  />
                 </div>
 
                 <div
@@ -1296,6 +1307,26 @@ export function SettingsView() {
                 <h4 className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
                   Installed Plugins
                 </h4>
+                {pluginError && (
+                  <div
+                    className="flex items-start justify-between gap-2 rounded-lg border p-2.5 text-xs"
+                    style={{
+                      backgroundColor: "color-mix(in srgb, var(--status-error) 10%, transparent)",
+                      borderColor: "color-mix(in srgb, var(--status-error) 40%, transparent)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <span>{pluginError}</span>
+                    <button
+                      type="button"
+                      onClick={clearPluginError}
+                      aria-label="Dismiss plugin error"
+                      className="cursor-pointer rounded p-0.5 hover:bg-[var(--bg-surface-hover)]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
                 {plugins.filter((p) => !p.builtin).length === 0 ? (
                   <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
                     No optional plugins installed yet. Install Online Radio, CD Shelf &amp;
@@ -1332,17 +1363,25 @@ export function SettingsView() {
                             {formatAddonContributions(plugin)}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void removePlugin(plugin.id)}
-                          className="shrink-0 cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)]"
-                          style={{
-                            borderColor: "var(--border-subtle)",
-                            color: "var(--status-error)",
-                          }}
-                        >
-                          Uninstall
-                        </button>
+                        <div className="flex shrink-0 items-center gap-3">
+                          <ToggleSwitch
+                            checked={plugin.enabled}
+                            onChange={(v) => void setPluginEnabled(plugin.id, v)}
+                            ariaLabel={`Enable ${plugin.name}`}
+                          />
+                          <button
+                            type="button"
+                            disabled={pluginLoading}
+                            onClick={() => void removePlugin(plugin.id)}
+                            className="shrink-0 cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                            style={{
+                              borderColor: "var(--border-subtle)",
+                              color: "var(--status-error)",
+                            }}
+                          >
+                            Uninstall
+                          </button>
+                        </div>
                       </div>
                     ))
                 )}
@@ -1653,8 +1692,23 @@ export function SettingsView() {
       </div>
 
       {pendingImport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          onClick={() => {
+            setShowImportSecurityDetails(false);
+            cancelPendingImport();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              setShowImportSecurityDetails(false);
+              cancelPendingImport();
+            }
+          }}
+        >
           <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md space-y-4 rounded-2xl border p-6 shadow-2xl"
             style={{
               backgroundColor: "var(--bg-surface)",

@@ -1,7 +1,7 @@
 // Real single-case 3D hinged glass-refracting jewel case modal.
 // Adapted from WhiteRafalicu/spotify-reimagined (MIT License) & Ann Nguyen's cd-case.
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Play } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { useLibraryStore } from "../../../core/libraryStore";
@@ -21,6 +21,7 @@ import { createRenderer } from "./gl";
 import {
   BOOKLET_FRAG,
   BOOKLET_VERT,
+  CASE_OUTPUT_FRAG,
   DISC_FRAG,
   DISC_VERT,
   ROD_FRAG,
@@ -76,9 +77,29 @@ export function OpenJewelCase3D({
           (a.track_number ?? 0) - (b.track_number ?? 0),
       ),
   }));
+  const [webglFailed, setWebglFailed] = useState(false);
+
+  const allTracksRef = useRef(allTracks);
+  allTracksRef.current = allTracks;
+  const albumRef = useRef(album);
+  albumRef.current = album;
+  const coverDirRef = useRef(coverDir);
+  coverDirRef.current = coverDir;
+
+  const loadAlbumRef = useRef<((nextAlbum: AlbumSummary) => void) | null>(null);
+  const wakeRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let active = true;
+    const localTracks = allTracksRef.current
+      .filter((t) => t.album_id === album.id)
+      .sort(
+        (a, b) =>
+          (a.disc_number ?? 1) - (b.disc_number ?? 1) ||
+          (a.track_number ?? 0) - (b.track_number ?? 0),
+      );
+    setDetail({ album, tracks: localTracks });
+    loadAlbumRef.current?.(album);
     invoke<AlbumDetail>("cmd_get_album_detail", { albumId: album.id })
       .then((res) => {
         if (active && res) setDetail(res);
@@ -89,7 +110,7 @@ export function OpenJewelCase3D({
     return () => {
       active = false;
     };
-  }, [album.id]);
+  }, [album]);
 
   // Keep fresh playback refs for the WebGL animation loop without rebuilding the scene
   const playbackRef = useRef({
@@ -113,16 +134,27 @@ export function OpenJewelCase3D({
 
   useEffect(() => {
     redrawBookletRef.current?.();
+    wakeRef.current?.();
   }, [detail, currentTrack?.id, isPlaying, shuffleEnabled, repeatMode, currentAccent?.dark_hex]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-      else if (e.key === "ArrowLeft" && onPrev) onPrev();
-      else if (e.key === "ArrowRight" && onNext) onNext();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      } else if (e.key === "ArrowLeft" && onPrev) {
+        e.preventDefault();
+        e.stopPropagation();
+        onPrev();
+      } else if (e.key === "ArrowRight" && onNext) {
+        e.preventDefault();
+        e.stopPropagation();
+        onNext();
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, [onClose, onPrev, onNext]);
 
   const hostRef = useRef<HTMLDivElement>(null);
@@ -138,7 +170,10 @@ export function OpenJewelCase3D({
       alpha: true,
       powerPreference: "high-performance",
     });
-    if (!managed) return;
+    if (!managed) {
+      setWebglFailed(true);
+      return;
+    }
     const { renderer, present } = managed;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -194,6 +229,30 @@ export function OpenJewelCase3D({
         type: THREE.HalfFloatType,
       }),
     );
+
+    // Final linear HDR target so Pass 3 can apply ACES tone mapping + sRGB encoding with alpha
+    const finalTarget = track(
+      new THREE.WebGLRenderTarget(1, 1, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        type: THREE.HalfFloatType,
+      }),
+    );
+    const outScene = new THREE.Scene();
+    const outCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const outMat = track(
+      new THREE.ShaderMaterial({
+        vertexShader: SCREEN_VERT,
+        fragmentShader: CASE_OUTPUT_FRAG,
+        uniforms: {
+          uTex: { value: finalTarget.texture },
+        },
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      }),
+    );
+    outScene.add(new THREE.Mesh(bakeGeo, outMat));
 
     const rodMat = track(
       new THREE.ShaderMaterial({
@@ -384,13 +443,30 @@ export function OpenJewelCase3D({
     bookletMesh.rotation.y = Math.PI;
     lidInner.add(bookletMesh);
 
-    // Load high-res cover art for both the disc label and booklet front cover
+    // Load high-res cover art for both the disc label and booklet front cover (center-cropped square)
     let disposed = false;
-    void loadCoverImage(coverDir, album.cover_hash, 800).then((img) => {
-      if (disposed || !img) return;
-      cg.drawImage(img, 0, 0, 512, 512);
+    let coverLoadGen = 0;
+    const loadAlbumArt = (targetAlbum: AlbumSummary) => {
+      const gen = ++coverLoadGen;
+      cg.fillStyle = "#1f2026";
+      cg.fillRect(0, 0, 512, 512);
       coverTex.needsUpdate = true;
-    });
+      if (!targetAlbum.cover_hash) return;
+      void loadCoverImage(coverDirRef.current, targetAlbum.cover_hash, 800).then((img) => {
+        if (disposed || gen !== coverLoadGen || !img) return;
+        const sw = img.naturalWidth || img.width;
+        const sh = img.naturalHeight || img.height;
+        const side = Math.min(sw, sh);
+        if (side > 0) {
+          cg.drawImage(img, (sw - side) / 2, (sh - side) / 2, side, side, 0, 0, 512, 512);
+        } else {
+          cg.drawImage(img, 0, 0, 512, 512);
+        }
+        coverTex.needsUpdate = true;
+        wake();
+      });
+    };
+    loadAlbumArt(albumRef.current);
 
     // Animation & orbit state
     let openElapsed = 0;
@@ -417,12 +493,14 @@ export function OpenJewelCase3D({
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       renderer.setSize(w, h, false);
       behindTarget.setSize(Math.round(w * dpr), Math.round(h * dpr));
+      finalTarget.setSize(Math.round(w * dpr), Math.round(h * dpr));
       camera.aspect = w / h;
       // Fit the open 2-panel jewel case comfortably with generous margin
       const dist = Math.max(460, 680 / Math.max(0.95, camera.aspect * 0.85));
       camera.position.set(0, 0, dist);
       camera.updateProjectionMatrix();
       rodMat.uniforms.uProj.value.copy(camera.projectionMatrix);
+      wake();
     };
 
     const getBookletCanvasPoint = (clientX: number, clientY: number): [number, number] | null => {
@@ -448,10 +526,12 @@ export function OpenJewelCase3D({
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
       dragging = true;
       movedDist = 0;
       lastPX = e.clientX;
       lastPY = e.clientY;
+      wake();
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -463,6 +543,7 @@ export function OpenJewelCase3D({
         movedDist += Math.hypot(dx, dy);
         targetYaw = clamp(targetYaw + dx * 0.006, -0.65, 0.65);
         targetPitch = clamp(targetPitch + dy * 0.005, -0.45, 0.45);
+        wake();
         return;
       }
 
@@ -483,6 +564,7 @@ export function OpenJewelCase3D({
         hoverControl = nextCtl;
         hoverTab = nextTab;
         redrawBooklet();
+        wake();
       }
       canvas.style.cursor =
         nextCtl || nextTab || nextRow >= 0 || hitDisc(e.clientX, e.clientY)
@@ -491,10 +573,12 @@ export function OpenJewelCase3D({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (!dragging) return;
       const wasClick = movedDist < 6;
       dragging = false;
       targetYaw = 0;
       targetPitch = -0.06;
+      wake();
       if (!wasClick) return;
 
       const pt = getBookletCanvasPoint(e.clientX, e.clientY);
@@ -508,6 +592,7 @@ export function OpenJewelCase3D({
         if (tab) {
           currentTab = tab;
           redrawBooklet();
+          wake();
           return;
         }
         const ctl = controlAt(bx, by);
@@ -549,10 +634,18 @@ export function OpenJewelCase3D({
         e.preventDefault();
         bookletScroll = clamp(bookletScroll + e.deltaY * 0.8, 0, bookletLayoutRef.maxScroll);
         redrawBooklet();
+        wake();
       }
     };
 
+    const wake = () => {
+      if (disposed || rafId) return;
+      lastTs = 0;
+      rafId = requestAnimationFrame(animate);
+    };
+
     const animate = (ts: number) => {
+      rafId = 0;
       if (disposed) return;
       const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
       lastTs = ts;
@@ -576,21 +669,53 @@ export function OpenJewelCase3D({
       spinAngle += spinSpeed * dt;
       discMesh.rotation.z = -spinAngle;
 
-      // Pass 1: render opaque interior (disc + booklet + backing plate) into offscreen target
+      // Pass 1: render opaque interior (disc + booklet + backing plate) with alpha=0 clear for glass mask
       for (const m of glassMeshes) m.visible = false;
-      renderer.setClearColor(0x111218, 1);
+      renderer.setClearColor(0x000000, 0);
       renderer.setRenderTarget(behindTarget);
       renderer.clear();
       renderer.render(scene, camera);
 
-      // Pass 2: render full scene with refracting polycarbonate glass over behindTarget
+      // Pass 2: render full scene with refracting polycarbonate glass into linear HDR finalTarget
       renderer.setClearColor(0x000000, 0);
-      renderer.setRenderTarget(null);
+      renderer.setRenderTarget(finalTarget);
+      renderer.clear();
       for (const m of glassMeshes) m.visible = true;
       renderer.render(scene, camera);
+
+      // Pass 3: ACES tone map + sRGB encode to screen while preserving alpha over backdrop
+      renderer.setClearColor(0x000000, 0);
+      renderer.setRenderTarget(null);
+      renderer.clear();
+      renderer.render(outScene, outCam);
       if (present) present();
 
-      rafId = requestAnimationFrame(animate);
+      const busy =
+        openElapsed < OPEN_DURATION ||
+        shouldSpin ||
+        spinSpeed > 0.002 ||
+        dragging ||
+        Math.abs(targetYaw - dragYaw) > 0.0005 ||
+        Math.abs(targetPitch - dragPitch) > 0.0005;
+      if (busy) {
+        rafId = requestAnimationFrame(animate);
+      }
+    };
+
+    wakeRef.current = wake;
+    loadAlbumRef.current = (nextAlbum: AlbumSummary) => {
+      if (disposed) return;
+      currentTab = "tracks";
+      hoverRow = -1;
+      hoverControl = null;
+      hoverTab = null;
+      bookletScroll = 0;
+      openElapsed = 0;
+      spinAngle = 0;
+      spinSpeed = 0;
+      loadAlbumArt(nextAlbum);
+      redrawBooklet();
+      wake();
     };
 
     canvas.addEventListener("pointerdown", onPointerDown);
@@ -601,13 +726,14 @@ export function OpenJewelCase3D({
     const ro = new ResizeObserver(resize);
     ro.observe(host);
     resize();
-    rafId = requestAnimationFrame(animate);
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
       redrawBookletRef.current = null;
+      loadAlbumRef.current = null;
+      wakeRef.current = null;
       canvas.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
@@ -615,7 +741,7 @@ export function OpenJewelCase3D({
       for (const d of disposables) d.dispose();
       renderer.dispose();
     };
-  }, [album.id, album.cover_hash, coverDir]);
+  }, []);
 
   return (
     <div
@@ -670,9 +796,45 @@ export function OpenJewelCase3D({
         )}
       </div>
 
-      {/* 3D Canvas Stage */}
+      {/* 3D Canvas Stage (with 2D fallback when WebGL is unavailable) */}
       <div ref={hostRef} className="relative h-full w-full">
-        <canvas ref={canvasRef} className="block h-full w-full" aria-label="Open 3D Jewel Case" />
+        {webglFailed ? (
+          <div className="flex h-full w-full items-center justify-center px-6 py-20">
+            <div className="flex max-h-full w-full max-w-2xl flex-col gap-5 overflow-hidden rounded-2xl border border-white/15 bg-black/55 p-6 text-white backdrop-blur-md sm:flex-row">
+              <div className="min-w-0 flex-1 space-y-3">
+                <div>
+                  <h2 className="truncate text-xl font-bold">{detail.album.title}</h2>
+                  <p className="truncate text-sm text-white/65">
+                    {detail.album.artist}
+                    {detail.album.year ? ` · ${detail.album.year}` : ""}
+                  </p>
+                </div>
+                <p className="text-[11px] text-white/45">
+                  WebGL is unavailable on this device — showing standard album tracklist.
+                </p>
+                <div className="max-h-72 space-y-1 overflow-y-auto pr-1">
+                  {detail.tracks.map((tr, i) => (
+                    <button
+                      key={tr.id}
+                      type="button"
+                      onClick={() =>
+                        void usePlayerStore
+                          .getState()
+                          .playTracks(detail.tracks, i, detail.album.title, false)
+                      }
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-white/10"
+                    >
+                      <Play className="h-3 w-3 shrink-0 text-white/60" />
+                      <span className="min-w-0 flex-1 truncate">{tr.title}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <canvas ref={canvasRef} className="block h-full w-full" aria-label="Open 3D Jewel Case" />
+        )}
       </div>
 
       <p className="pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 text-[11px] text-white/45">

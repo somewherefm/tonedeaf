@@ -62,7 +62,7 @@ enum EngineCommand {
     Shutdown,
 }
 
-pub(crate) const SPECTRUM_FFT_SIZE: usize = 512;
+pub(crate) const SPECTRUM_FFT_SIZE: usize = 2048;
 
 pub(crate) struct SharedAudioState {
     status: AtomicU8,
@@ -91,6 +91,7 @@ pub(crate) struct SharedAudioState {
     source_channels: AtomicU32,
     output_device_name: Mutex<String>,
     output_sample_format: Mutex<String>,
+    output_bit_depth: AtomicU32,
     output_mode: Mutex<String>,
     exclusive_mode: AtomicBool,
     limiter_active: AtomicBool,
@@ -168,6 +169,21 @@ impl SharedAudioState {
             *e = err;
         }
     }
+    fn update_source_meta(
+        &self,
+        codec: Option<String>,
+        sample_rate: u32,
+        bit_depth: u32,
+        channels: u32,
+    ) {
+        if let Ok(mut c) = self.source_codec.lock() {
+            *c = codec;
+        }
+        self.source_sample_rate.store(sample_rate, Ordering::Release);
+        self.source_bit_depth.store(bit_depth, Ordering::Release);
+        self.source_channels.store(channels, Ordering::Release);
+    }
+
     fn status_enum(&self) -> PlaybackStatus {
         match self.status.load(Ordering::Acquire) {
             1 => PlaybackStatus::Playing,
@@ -268,6 +284,7 @@ impl RustAudioEngine {
             source_channels: AtomicU32::new(0),
             output_device_name: Mutex::new("Default Device".to_string()),
             output_sample_format: Mutex::new("32-bit Float".to_string()),
+            output_bit_depth: AtomicU32::new(32),
             output_mode: Mutex::new("WASAPI Shared".to_string()),
             exclusive_mode: AtomicBool::new(false),
             limiter_active: AtomicBool::new(false),
@@ -545,7 +562,7 @@ impl AudioBackend for RustAudioEngine {
         let write_idx = self.shared.spectrum_write_idx.load(Ordering::Acquire);
         let mut ring = [0.0f32; SPECTRUM_FFT_SIZE];
         for (i, slot) in ring.iter_mut().enumerate() {
-            let pos = (write_idx + i) & (SPECTRUM_FFT_SIZE - 1);
+            let pos = write_idx.wrapping_add(i) & (SPECTRUM_FFT_SIZE - 1);
             *slot = f32::from_bits(self.shared.spectrum_samples[pos].load(Ordering::Relaxed));
         }
         compute_spectrum_bands(&ring, sr, count)
@@ -602,13 +619,18 @@ impl AudioBackend for RustAudioEngine {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_else(|_| "WASAPI Shared".to_string());
+        let volume = f32::from_bits(self.shared.volume_bits.load(Ordering::Acquire));
+        let out_bd = self.shared.output_bit_depth.load(Ordering::Acquire);
         let resampled = source_sr > 0 && out_sr > 0 && source_sr != out_sr;
         let bit_perfect = output_mode == "WASAPI Exclusive"
             && source_sr > 0
             && !resampled
             && !eq_active
             && replaygain_db.is_none()
-            && (playback_speed - 1.0).abs() < 0.005;
+            && !limiter_active
+            && (volume - 1.0).abs() < 1e-4
+            && (playback_speed - 1.0).abs() < 0.005
+            && (source_bd == 0 || out_bd == 0 || out_bd >= source_bd);
 
         SignalPathSnapshot {
             source_codec,
@@ -709,6 +731,7 @@ impl AudioBackend for RustAudioEngine {
     }
 }
 
+#[allow(dead_code)]
 enum OutputHandle {
     Cpal(Stream),
     #[cfg(windows)]
@@ -808,6 +831,13 @@ fn build_cpal_output(
         }
         .to_string();
     }
+    shared.output_bit_depth.store(
+        match default_cfg.sample_format() {
+            SampleFormat::I16 | SampleFormat::U16 => 16,
+            _ => 32,
+        },
+        Ordering::Release,
+    );
     if prev_sr > 0 && prev_sr != sample_rate {
         let prev_frames = shared.played_frames.load(Ordering::Acquire);
         let scaled = (prev_frames * sample_rate as u64) / prev_sr as u64;
@@ -857,32 +887,35 @@ fn build_cpal_output(
             err_fn,
             None,
         ),
-        SampleFormat::I16 => device.build_output_stream(
-            &stream_cfg,
-            move |data: &mut [i16], _| {
-                let mut f32_buf = vec![0.0f32; data.len()];
-                fill_output_f32(
-                    &mut f32_buf,
-                    out_channels,
-                    &mut consumer,
-                    &cb_shared,
-                    ramp_step,
-                    &mut current_gain,
-                    &mut current_rg,
-                    &mut last_gen,
-                    &mut cb_track_seq,
-                    &mut eq,
-                    &mut last_eq_gen,
-                    &mut live_rebuffering,
-                    rebuffer_min,
-                );
-                for (dst, src) in data.iter_mut().zip(f32_buf.iter()) {
-                    *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                }
-            },
-            err_fn,
-            None,
-        ),
+        SampleFormat::I16 => {
+            let mut f32_buf = Vec::with_capacity(4096);
+            device.build_output_stream(
+                &stream_cfg,
+                move |data: &mut [i16], _| {
+                    f32_buf.resize(data.len(), 0.0f32);
+                    fill_output_f32(
+                        &mut f32_buf,
+                        out_channels,
+                        &mut consumer,
+                        &cb_shared,
+                        ramp_step,
+                        &mut current_gain,
+                        &mut current_rg,
+                        &mut last_gen,
+                        &mut cb_track_seq,
+                        &mut eq,
+                        &mut last_eq_gen,
+                        &mut live_rebuffering,
+                        rebuffer_min,
+                    );
+                    for (dst, src) in data.iter_mut().zip(f32_buf.iter()) {
+                        *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                    }
+                },
+                err_fn,
+                None,
+            )
+        }
         other => {
             return Err(CoreError::Audio(format!(
                 "unsupported output sample format: {other:?}"
@@ -1296,54 +1329,82 @@ fn decode_worker(
                     }
                     prewarmed_next_uri = None;
                     shared.cancel_cloud_reader();
-                    if let Ok(mut c) = shared.source_codec.lock() {
-                        *c = None;
-                    }
-                    shared.source_sample_rate.store(0, Ordering::Release);
-                    shared.source_bit_depth.store(0, Ordering::Release);
-                    shared.source_channels.store(0, Ordering::Release);
+                    shared.update_source_meta(None, 0, 0, 0);
                     shared.limiter_active.store(false, Ordering::Release);
                     ready_frames.clear();
                     pending_idx = 0;
                 }
                 EngineCommand::SelectDevice { device_id } => {
                     selected_device = device_id;
-                    let desired_sr = decoder.as_ref().map(|d| d.sample_rate).unwrap_or(48_000);
-                    let excl = shared.exclusive_mode.load(Ordering::Acquire);
-                    if let Ok(new_out) = build_output(
-                        selected_device.as_deref(),
-                        desired_sr,
-                        excl,
-                        Arc::clone(&shared),
-                    ) {
-                        let new_rate = new_out.sample_rate;
-                        output = Some(new_out);
-                        if let Some(dec) = decoder.as_ref() {
-                            resampler = if dec.sample_rate != new_rate {
-                                ResamplerState::new(dec.sample_rate, new_rate).ok()
+                    if output.is_some() {
+                        let desired_sr = decoder.as_ref().map(|d| d.sample_rate).unwrap_or(48_000);
+                        let excl = shared.exclusive_mode.load(Ordering::Acquire);
+                        if excl {
+                            drop(output.take());
+                        }
+                        let next_out = build_output(
+                            selected_device.as_deref(),
+                            desired_sr,
+                            excl,
+                            Arc::clone(&shared),
+                        )
+                        .or_else(|_| {
+                            if excl {
+                                build_output(
+                                    selected_device.as_deref(),
+                                    desired_sr,
+                                    false,
+                                    Arc::clone(&shared),
+                                )
                             } else {
-                                None
-                            };
+                                Err(CoreError::Audio("output init failed".into()))
+                            }
+                        });
+                        if let Ok(new_out) = next_out {
+                            let new_rate = new_out.sample_rate;
+                            output = Some(new_out);
+                            if let Some(dec) = decoder.as_ref() {
+                                resampler = if dec.sample_rate != new_rate {
+                                    ResamplerState::new(dec.sample_rate, new_rate).ok()
+                                } else {
+                                    None
+                                };
+                            }
                         }
                     }
                 }
                 EngineCommand::SetExclusiveMode(enabled) => {
-                    let desired_sr = decoder.as_ref().map(|d| d.sample_rate).unwrap_or(48_000);
-                    drop(output.take());
-                    if let Ok(new_out) = build_output(
-                        selected_device.as_deref(),
-                        desired_sr,
-                        enabled,
-                        Arc::clone(&shared),
-                    ) {
-                        let new_rate = new_out.sample_rate;
-                        output = Some(new_out);
-                        if let Some(dec) = decoder.as_ref() {
-                            resampler = if dec.sample_rate != new_rate {
-                                ResamplerState::new(dec.sample_rate, new_rate).ok()
+                    if output.is_some() {
+                        let desired_sr = decoder.as_ref().map(|d| d.sample_rate).unwrap_or(48_000);
+                        drop(output.take());
+                        let next_out = build_output(
+                            selected_device.as_deref(),
+                            desired_sr,
+                            enabled,
+                            Arc::clone(&shared),
+                        )
+                        .or_else(|_| {
+                            if enabled {
+                                build_output(
+                                    selected_device.as_deref(),
+                                    desired_sr,
+                                    false,
+                                    Arc::clone(&shared),
+                                )
                             } else {
-                                None
-                            };
+                                Err(CoreError::Audio("output init failed".into()))
+                            }
+                        });
+                        if let Ok(new_out) = next_out {
+                            let new_rate = new_out.sample_rate;
+                            output = Some(new_out);
+                            if let Some(dec) = decoder.as_ref() {
+                                resampler = if dec.sample_rate != new_rate {
+                                    ResamplerState::new(dec.sample_rate, new_rate).ok()
+                                } else {
+                                    None
+                                };
+                            }
                         }
                     }
                 }
@@ -1361,23 +1422,6 @@ fn decode_worker(
                     ready_frames.clear();
                     pending_idx = 0;
 
-                    if output.is_none() {
-                        let excl = shared.exclusive_mode.load(Ordering::Acquire);
-                        match build_output(
-                            selected_device.as_deref(),
-                            48_000,
-                            excl,
-                            Arc::clone(&shared),
-                        ) {
-                            Ok(o) => output = Some(o),
-                            Err(e) => {
-                                eprintln!("Audio output init error: {e}");
-                                shared.set_status(PlaybackStatus::Stopped);
-                                continue;
-                            }
-                        }
-                    }
-
                     if uri.starts_with("gdrive://") {
                         shared.cloud_buffering.store(true, Ordering::Release);
                     }
@@ -1394,30 +1438,61 @@ fn decode_worker(
 
                     match open_res {
                         Ok(dec) => {
-                            if let Ok(mut c) = shared.source_codec.lock() {
-                                *c = Some(dec.codec_name.clone());
-                            }
-                            shared
-                                .source_sample_rate
-                                .store(dec.sample_rate, Ordering::Release);
-                            shared
-                                .source_bit_depth
-                                .store(dec.bit_depth.unwrap_or(0), Ordering::Release);
-                            shared
-                                .source_channels
-                                .store(dec._channels as u32, Ordering::Release);
+                            shared.update_source_meta(
+                                Some(dec.codec_name.clone()),
+                                dec.sample_rate,
+                                dec.bit_depth.unwrap_or(0),
+                                dec._channels as u32,
+                            );
                             shared.clear_and_set_track_meta(seq, uri, dec.duration_ms);
-                            // Follow Track: switch exclusive DAC sample rate to match source track
-                            if shared.exclusive_mode.load(Ordering::Acquire)
+                            let excl = shared.exclusive_mode.load(Ordering::Acquire);
+                            if output.is_none() {
+                                let built = build_output(
+                                    selected_device.as_deref(),
+                                    dec.sample_rate,
+                                    excl,
+                                    Arc::clone(&shared),
+                                )
+                                .or_else(|e| {
+                                    if excl {
+                                        build_output(
+                                            selected_device.as_deref(),
+                                            dec.sample_rate,
+                                            false,
+                                            Arc::clone(&shared),
+                                        )
+                                    } else {
+                                        Err(e)
+                                    }
+                                });
+                                match built {
+                                    Ok(o) => output = Some(o),
+                                    Err(e) => {
+                                        eprintln!("Audio output init error: {e}");
+                                        shared.set_status(PlaybackStatus::Stopped);
+                                        continue;
+                                    }
+                                }
+                            } else if excl
                                 && output.as_ref().map(|o| o.sample_rate) != Some(dec.sample_rate)
                             {
+                                // Follow Track: switch exclusive DAC sample rate to match source track
                                 drop(output.take());
-                                if let Ok(new_out) = build_output(
+                                let built = build_output(
                                     selected_device.as_deref(),
                                     dec.sample_rate,
                                     true,
                                     Arc::clone(&shared),
-                                ) {
+                                )
+                                .or_else(|_| {
+                                    build_output(
+                                        selected_device.as_deref(),
+                                        dec.sample_rate,
+                                        false,
+                                        Arc::clone(&shared),
+                                    )
+                                });
+                                if let Ok(new_out) = built {
                                     output = Some(new_out);
                                 }
                             }
@@ -1473,6 +1548,12 @@ fn decode_worker(
                     let out_sr = output.as_ref().map(|o| o.sample_rate).unwrap_or(48_000);
                     match open_live_decoder(&url, &user_agent, out_sr, &shared) {
                         Ok((dec, res)) => {
+                            shared.update_source_meta(
+                                Some(dec.codec_name.clone()),
+                                dec.sample_rate,
+                                0,
+                                dec._channels as u32,
+                            );
                             shared.live_reconnect_attempt.store(0, Ordering::Release);
                             shared.set_live_state("playing", None);
                             resampler = res;
@@ -1518,12 +1599,28 @@ fn decode_worker(
             thread::sleep(Duration::from_millis(200));
             let excl = shared.exclusive_mode.load(Ordering::Acquire);
             let desired_sr = decoder.as_ref().map(|d| d.sample_rate).unwrap_or(48_000);
-            if let Ok(new_out) = build_output(
+            if excl {
+                drop(output.take());
+            }
+            let built = build_output(
                 selected_device.as_deref(),
                 desired_sr,
                 excl,
                 Arc::clone(&shared),
-            ) {
+            )
+            .or_else(|e| {
+                if excl {
+                    build_output(
+                        selected_device.as_deref(),
+                        desired_sr,
+                        false,
+                        Arc::clone(&shared),
+                    )
+                } else {
+                    Err(e)
+                }
+            });
+            if let Ok(new_out) = built {
                 let new_rate = new_out.sample_rate;
                 output = Some(new_out);
                 if let Some(dec) = decoder.as_ref() {
@@ -1544,8 +1641,19 @@ fn decode_worker(
                 if let Some(def_name) = host.default_output_device().and_then(|d| d.name().ok()) {
                     if def_name != current_name {
                         let excl = shared.exclusive_mode.load(Ordering::Acquire);
-            let desired_sr = decoder.as_ref().map(|d| d.sample_rate).unwrap_or(48_000);
-            if let Ok(new_out) = build_output(None, desired_sr, excl, Arc::clone(&shared)) {
+                        let desired_sr = decoder.as_ref().map(|d| d.sample_rate).unwrap_or(48_000);
+                        if excl {
+                            drop(output.take());
+                        }
+                        let built = build_output(None, desired_sr, excl, Arc::clone(&shared))
+                            .or_else(|e| {
+                                if excl {
+                                    build_output(None, desired_sr, false, Arc::clone(&shared))
+                                } else {
+                                    Err(e)
+                                }
+                            });
+                        if let Ok(new_out) = built {
                             let new_rate = new_out.sample_rate;
                             output = Some(new_out);
                             if let Some(dec) = decoder.as_ref() {
@@ -1774,6 +1882,12 @@ fn decode_worker(
                 // Promote Track B to active decoder
                 decode_seq = cf.next_seq;
                 decoded_source_frames_a = 0;
+                shared.update_source_meta(
+                    Some(cf.next_dec.codec_name.clone()),
+                    cf.next_dec.sample_rate,
+                    cf.next_dec.bit_depth.unwrap_or(0),
+                    cf.next_dec._channels as u32,
+                );
                 resampler = cf.next_resampler;
                 decoder = Some(cf.next_dec);
                 if !cf.b_buf.is_empty() {
@@ -1878,6 +1992,12 @@ fn decode_worker(
                                 shared.next_track_seq.fetch_add(1, Ordering::AcqRel) + 1;
                             decode_seq = next_seq;
                             decoded_source_frames_a = 0;
+                            shared.update_source_meta(
+                                Some(next_dec.codec_name.clone()),
+                                next_dec.sample_rate,
+                                next_dec.bit_depth.unwrap_or(0),
+                                next_dec._channels as u32,
+                            );
                             shared.push_track_meta(next_seq, next_uri, next_dec.duration_ms);
                             resampler = if next_dec.sample_rate != out_pipe.sample_rate {
                                 ResamplerState::new(next_dec.sample_rate, out_pipe.sample_rate).ok()
@@ -1953,6 +2073,91 @@ fn decode_worker(
             }
         }
     }
+}
+
+/// Computes `band_count` logarithmically spaced magnitude bins (0.0..=1.0) from a
+/// time-domain mono buffer of length `SPECTRUM_FFT_SIZE`.
+fn compute_spectrum_bands(samples: &[f32; SPECTRUM_FFT_SIZE], sample_rate: f32, band_count: usize) -> Vec<f32> {
+    let n = SPECTRUM_FFT_SIZE;
+    let mut re = [0.0f32; SPECTRUM_FFT_SIZE];
+    let mut im = [0.0f32; SPECTRUM_FFT_SIZE];
+    for i in 0..n {
+        let hann = 0.5 * (1.0 - ((2.0 * PI * i as f32) / (n - 1) as f32).cos());
+        re[i] = samples[i] * hann;
+    }
+
+    // In-place radix-2 Cooley-Tukey bit-reversal permutation.
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while (j & bit) != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+        }
+    }
+
+    let mut len = 2usize;
+    while len <= n {
+        let half = len >> 1;
+        let angle = -2.0 * PI / len as f32;
+        let wlen_re = angle.cos();
+        let wlen_im = angle.sin();
+        let mut start = 0usize;
+        while start < n {
+            let mut w_re = 1.0f32;
+            let mut w_im = 0.0f32;
+            for k in 0..half {
+                let u_re = re[start + k];
+                let u_im = im[start + k];
+                let v_re = re[start + k + half] * w_re - im[start + k + half] * w_im;
+                let v_im = re[start + k + half] * w_im + im[start + k + half] * w_re;
+                re[start + k] = u_re + v_re;
+                im[start + k] = u_im + v_im;
+                re[start + k + half] = u_re - v_re;
+                im[start + k + half] = u_im - v_im;
+                let next_re = w_re * wlen_re - w_im * wlen_im;
+                w_im = w_re * wlen_im + w_im * wlen_re;
+                w_re = next_re;
+            }
+            start += len;
+        }
+        len <<= 1;
+    }
+
+    let half_n = n / 2;
+    let inv_norm = 4.0 / n as f32; // compensates for Hann window coherent gain (~0.5)
+    let mut mags = [0.0f32; SPECTRUM_FFT_SIZE / 2];
+    for k in 0..half_n {
+        mags[k] = (re[k] * re[k] + im[k] * im[k]).sqrt() * inv_norm;
+    }
+
+    let min_hz = 35.0f32;
+    let max_hz = (sample_rate * 0.45).min(16_000.0).max(min_hz + 100.0);
+    let log_ratio = (max_hz / min_hz).ln();
+    let hz_per_bin = sample_rate / n as f32;
+
+    let mut out = Vec::with_capacity(band_count);
+    for b in 0..band_count {
+        let f0 = min_hz * (log_ratio * b as f32 / band_count as f32).exp();
+        let f1 = min_hz * (log_ratio * (b + 1) as f32 / band_count as f32).exp();
+        let bin0 = ((f0 / hz_per_bin).floor() as usize).clamp(1, half_n - 1);
+        let bin1 = ((f1 / hz_per_bin).ceil() as usize).clamp(bin0 + 1, half_n);
+
+        let mut peak = 0.0f32;
+        for &m in &mags[bin0..bin1] {
+            if m > peak {
+                peak = m;
+            }
+        }
+        let db = 20.0 * peak.max(1e-5).log10();
+        let norm = ((db + 65.0) / 65.0).clamp(0.0, 1.0);
+        out.push(norm);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2051,6 +2256,7 @@ mod tests {
             source_channels: AtomicU32::new(0),
             output_device_name: Mutex::new("Default Device".to_string()),
             output_sample_format: Mutex::new("32-bit Float".to_string()),
+            output_bit_depth: AtomicU32::new(32),
             output_mode: Mutex::new("WASAPI Shared".to_string()),
             exclusive_mode: AtomicBool::new(false),
             limiter_active: AtomicBool::new(false),
@@ -2136,89 +2342,4 @@ mod tests {
         assert!(bands[0] < 0.25, "expected low DC/sub-bass band, got {}", bands[0]);
         assert!(bands[31] < 0.25, "expected low high-freq band, got {}", bands[31]);
     }
-}
-
-/// Computes `band_count` logarithmically spaced magnitude bins (0.0..=1.0) from a
-/// time-domain mono buffer of length `SPECTRUM_FFT_SIZE`.
-fn compute_spectrum_bands(samples: &[f32; SPECTRUM_FFT_SIZE], sample_rate: f32, band_count: usize) -> Vec<f32> {
-    let n = SPECTRUM_FFT_SIZE;
-    let mut re = [0.0f32; SPECTRUM_FFT_SIZE];
-    let mut im = [0.0f32; SPECTRUM_FFT_SIZE];
-    for i in 0..n {
-        let hann = 0.5 * (1.0 - ((2.0 * PI * i as f32) / (n - 1) as f32).cos());
-        re[i] = samples[i] * hann;
-    }
-
-    // In-place radix-2 Cooley-Tukey bit-reversal permutation.
-    let mut j = 0usize;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while (j & bit) != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if i < j {
-            re.swap(i, j);
-        }
-    }
-
-    let mut len = 2usize;
-    while len <= n {
-        let half = len >> 1;
-        let angle = -2.0 * PI / len as f32;
-        let wlen_re = angle.cos();
-        let wlen_im = angle.sin();
-        let mut start = 0usize;
-        while start < n {
-            let mut w_re = 1.0f32;
-            let mut w_im = 0.0f32;
-            for k in 0..half {
-                let u_re = re[start + k];
-                let u_im = im[start + k];
-                let v_re = re[start + k + half] * w_re - im[start + k + half] * w_im;
-                let v_im = re[start + k + half] * w_im + im[start + k + half] * w_re;
-                re[start + k] = u_re + v_re;
-                im[start + k] = u_im + v_im;
-                re[start + k + half] = u_re - v_re;
-                im[start + k + half] = u_im - v_im;
-                let next_re = w_re * wlen_re - w_im * wlen_im;
-                w_im = w_re * wlen_im + w_im * wlen_re;
-                w_re = next_re;
-            }
-            start += len;
-        }
-        len <<= 1;
-    }
-
-    let half_n = n / 2;
-    let inv_norm = 4.0 / n as f32; // compensates for Hann window coherent gain (~0.5)
-    let mut mags = [0.0f32; SPECTRUM_FFT_SIZE / 2];
-    for k in 0..half_n {
-        mags[k] = (re[k] * re[k] + im[k] * im[k]).sqrt() * inv_norm;
-    }
-
-    let min_hz = 35.0f32;
-    let max_hz = (sample_rate * 0.45).min(16_000.0).max(min_hz + 100.0);
-    let log_ratio = (max_hz / min_hz).ln();
-    let hz_per_bin = sample_rate / n as f32;
-
-    let mut out = Vec::with_capacity(band_count);
-    for b in 0..band_count {
-        let f0 = min_hz * (log_ratio * b as f32 / band_count as f32).exp();
-        let f1 = min_hz * (log_ratio * (b + 1) as f32 / band_count as f32).exp();
-        let bin0 = ((f0 / hz_per_bin).floor() as usize).clamp(1, half_n - 1);
-        let bin1 = ((f1 / hz_per_bin).ceil() as usize).clamp(bin0 + 1, half_n);
-
-        let mut peak = 0.0f32;
-        for &m in &mags[bin0..bin1] {
-            if m > peak {
-                peak = m;
-            }
-        }
-        let db = 20.0 * peak.max(1e-5).log10();
-        let norm = ((db + 65.0) / 65.0).clamp(0.0, 1.0);
-        out.push(norm);
-    }
-    out
 }
