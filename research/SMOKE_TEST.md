@@ -64,8 +64,8 @@ Run this checklist on the **Clean** skin before merging any milestone branch int
 - [x] **Install Skin File…** works directly from `Marketplace` and shows the local **First-Install Warning** modal.
 
 ## 10. Audiophile Mode, AutoEq DB & WASAPI Exclusive
-- [ ] With **Audiophile Mode** `OFF` (default), `Settings → Equalizer` shows only the clean 10-band graphic EQ.
-- [ ] Enabling `Settings → Audio & Playback → Advanced → Audiophile Mode` unlocks `Graphic (10-band) | Parametric / AutoEq` tabs, **Preamp + Auto Headroom**, and **Signal Path** (`Source → DSP → Output`).
-- [ ] **AutoEq DB** downloads and caches the `jaakkopasanen/AutoEq` index, searches IEM/headphone models, applies presets into Parametric EQ, and continues working offline for cached index & presets.
-- [ ] Importing or pasting an AutoEq `.txt` file applies bands and preamp cleanly; **Copy** exports standard Equalizer APO `.txt` text.
-- [ ] Enabling **WASAPI Exclusive Mode (Bit-Perfect)** bypasses the Windows mixer and switches DAC sample rate to match the playing track (showing `WASAPI Exclusive` and `Bit-Perfect` when EQ/RG/Speed are flat/bypassed), or falls back cleanly to shared mode with `WASAPI Shared (Exclusive unavailable)`.
+- [x] With **Audiophile Mode** `OFF` (default), `Settings → Equalizer` shows only the clean 10-band graphic EQ.
+- [x] Enabling `Settings → Audio & Playback → Advanced → Audiophile Mode` unlocks `Graphic (10-band) | Parametric / AutoEq` tabs, **Preamp + Auto Headroom**, and **Signal Path** (`Source → DSP → Output`).
+- [x] **AutoEq DB** downloads and caches the `jaakkopasanen/AutoEq` index, searches IEM/headphone models, applies presets into Parametric EQ, and continues working offline for cached index & presets.
+- [x] Importing or pasting an AutoEq `.txt` file applies bands and preamp cleanly; **Copy** exports standard Equalizer APO `.txt` text.
+- [x] Enabling **WASAPI Exclusive Mode (Bit-Perfect)** bypasses the Windows mixer and switches DAC sample rate to match the playing track (showing `WASAPI Exclusive` and `Bit-Perfect` when EQ/RG/Speed are flat/bypassed), or falls back cleanly to shared mode with `WASAPI Shared (Exclusive unavailable)`.
