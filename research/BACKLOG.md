@@ -4,7 +4,8 @@
 
 ## Feature Ideas (from Inspirations)
 - [ ] **Non-destructive Track Clips / Cut** *(inspired by Mixtape)*: Waveform range editor with **Keep** (play only selected range) and **Cut** (skip selected range during playback), **Preview**, and a dedicated **Clips** tab stored in SQLite without modifying original audio files.
-- [ ] **CD Shelf & Spinning CD / Visualizer Modes** *(inspired by CDPlayer)*: `Grid | CD Shelf` view toggle in *Albums* (wooden shelves, A–Z dividers, jewel-case overlay) plus Spinning CD (with flip-to-data-side) and album-colored bar visualizer in Fullscreen Now Playing.
+- [x] **CD Shelf & Spinning CD / Visualizer Modes** *(inspired by CDPlayer)*: Installable `.tdplugin` (`cd-experience`) published on `somewherefm/tonedeaf-marketplace` — `Grid | CD Shelf` view toggle in *Albums* (wooden shelves, A–Z dividers, shrink-wrapped unplayed albums, jewel-case overlay) plus Spinning CD (with flip-to-data-side) and album-colored bar visualizer in Fullscreen Now Playing.
+- [ ] **CD Shelf & Visualizer Visual Polish Pass:** Visually refine the CD Shelf (shelves, spine typography/colors, jewel-case lighting), Spinning CD, and Visualizer modes.
 - [ ] **DJ Transition Editor / AutoMix** *(inspired by Mochy)*: Visual transition editor between consecutive tracks with overlapping waveforms, BPM detection & Beat-Match toggle (WSOLA), synced lyrics at the splice point, draggable **Mix** & **HPF** automation curves, presets, preview, and per-playlist saved transitions.
 
 ## Audiophile & IEM Features (Poweramp-inspired)
