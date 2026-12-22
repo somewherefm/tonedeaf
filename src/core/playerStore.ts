@@ -1,12 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
 import { create } from "zustand";
 import type {
   AudioDeviceInfo,
   AudioPrefsPayload,
+  AutoEqPresetDescriptor,
+  EqMode,
   EqSettingsPayload,
   LibrarySection,
   LibraryTrack,
+  ParametricBand,
+  ParsedAutoEqProfile,
   PlaybackPositionPayload,
   PlaybackStatePayload,
   PlaybackStatus,
@@ -14,6 +19,8 @@ import type {
   RepeatMode,
   ReplayGainMode,
   RightDrawerTab,
+  SignalPathSnapshot,
+  StoredParametricPreset,
 } from "./types";
 
 interface PlayerState {
@@ -49,12 +56,20 @@ interface PlayerState {
   eqDeviceKey: string;
   eqDeviceLabel: string;
   eqCustomPresets: Record<string, number[]>;
+  eqMode: EqMode;
+  eqPreampDb: number;
+  parametricBands: ParametricBand[];
+  parametricPreset: string;
+  customParametricPresets: Record<string, StoredParametricPreset>;
+  autoeqPresets: AutoEqPresetDescriptor[];
+  signalPath: SignalPathSnapshot | null;
   replayGainMode: ReplayGainMode;
 
   playbackSpeed: number;
   crossfadeMs: number;
   exponentialVolume: boolean;
   autoMixEnabled: boolean;
+  audiophileMode: boolean;
 
   devices: AudioDeviceInfo[];
   selectedDeviceId: string | null;
@@ -101,6 +116,23 @@ interface PlayerState {
   setEq: (enabled: boolean, gains: number[], preset: string) => Promise<void>;
   saveEqPreset: (name: string, gains: number[]) => Promise<void>;
   deleteEqPreset: (name: string) => Promise<void>;
+  setEqMode: (mode: EqMode) => Promise<void>;
+  setParametricEq: (
+    enabled: boolean,
+    preampDb: number,
+    bands: ParametricBand[],
+    preset: string,
+  ) => Promise<void>;
+  saveParametricPreset: (
+    name: string,
+    preampDb: number,
+    bands: ParametricBand[],
+  ) => Promise<void>;
+  deleteParametricPreset: (name: string) => Promise<void>;
+  loadAutoEqPresets: () => Promise<void>;
+  importAutoEqFile: () => Promise<ParsedAutoEqProfile | null>;
+  importAutoEqText: (rawText: string, name?: string) => Promise<ParsedAutoEqProfile>;
+  refreshSignalPath: () => Promise<void>;
   setReplayGainMode: (mode: ReplayGainMode) => Promise<void>;
   setAudioPrefs: (partial: Partial<AudioPrefsPayload>) => Promise<void>;
   setPlaybackSpeed: (speed: number) => Promise<void>;
@@ -166,12 +198,26 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   eqDeviceKey: "__default__",
   eqDeviceLabel: "Windows Default",
   eqCustomPresets: {},
+  eqMode: "graphic",
+  eqPreampDb: 0,
+  parametricBands: [
+    { enabled: true, filter_type: "peaking", freq_hz: 60, gain_db: 0, q: 1.0, channel: "stereo" },
+    { enabled: true, filter_type: "peaking", freq_hz: 250, gain_db: 0, q: 1.0, channel: "stereo" },
+    { enabled: true, filter_type: "peaking", freq_hz: 1000, gain_db: 0, q: 1.0, channel: "stereo" },
+    { enabled: true, filter_type: "peaking", freq_hz: 4000, gain_db: 0, q: 1.0, channel: "stereo" },
+    { enabled: true, filter_type: "peaking", freq_hz: 12000, gain_db: 0, q: 1.0, channel: "stereo" },
+  ],
+  parametricPreset: "Custom",
+  customParametricPresets: {},
+  autoeqPresets: [],
+  signalPath: null,
   replayGainMode: "track",
 
   playbackSpeed: 1.0,
   crossfadeMs: 0,
   exponentialVolume: false,
   autoMixEnabled: false,
+  audiophileMode: false,
 
   devices: [],
   selectedDeviceId: null,
@@ -220,7 +266,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           eqDeviceKey: eq.device_key ?? "__default__",
           eqDeviceLabel: eq.device_label ?? "Windows Default",
           eqCustomPresets: eq.custom_presets ?? {},
+          eqMode: eq.mode ?? "graphic",
+          eqPreampDb: eq.preamp_db ?? 0,
+          parametricBands: eq.parametric_bands ?? get().parametricBands,
+          parametricPreset: eq.parametric_preset ?? "Custom",
+          customParametricPresets: eq.custom_parametric_presets ?? {},
         });
+        if (get().audiophileMode) {
+          void get().refreshSignalPath();
+        }
       });
     }
 
@@ -252,13 +306,24 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       eqDeviceKey: eq.device_key ?? "__default__",
       eqDeviceLabel: eq.device_label ?? "Windows Default",
       eqCustomPresets: eq.custom_presets ?? {},
+      eqMode: eq.mode ?? "graphic",
+      eqPreampDb: eq.preamp_db ?? 0,
+      parametricBands: eq.parametric_bands ?? get().parametricBands,
+      parametricPreset: eq.parametric_preset ?? "Custom",
+      customParametricPresets: eq.custom_parametric_presets ?? {},
       replayGainMode: rgMode,
       playbackSpeed: audioPrefs.playback_speed,
       crossfadeMs: audioPrefs.crossfade_ms,
       exponentialVolume: audioPrefs.exponential_volume,
       autoMixEnabled: audioPrefs.auto_mix_enabled,
+      audiophileMode: Boolean(audioPrefs.audiophile_mode),
       lastTickPerfMs: performance.now(),
     });
+
+    if (audioPrefs.audiophile_mode) {
+      void get().loadAutoEqPresets();
+      void get().refreshSignalPath();
+    }
 
     void invoke("cmd_consume_pending_open_files");
   },
@@ -502,12 +567,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   setEq: async (enabled, gains, preset) => {
-    set({ eqEnabled: enabled, eqGains: gains, eqPreset: preset });
+    set({ eqEnabled: enabled, eqGains: gains, eqPreset: preset, eqMode: "graphic" });
     await invoke("cmd_player_set_eq", {
       enabled,
       gainsDb: gains,
       preset,
     });
+    if (get().audiophileMode) {
+      void get().refreshSignalPath();
+    }
   },
 
   saveEqPreset: async (name, gains) => {
@@ -528,9 +596,112 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }));
   },
 
+  setEqMode: async (mode) => {
+    set({ eqMode: mode });
+    const payload = await invoke<EqSettingsPayload>("cmd_player_set_eq_mode", { mode });
+    set({
+      eqEnabled: payload.enabled,
+      eqGains: payload.gains_db,
+      eqPreset: payload.preset,
+      eqMode: payload.mode ?? mode,
+      eqPreampDb: payload.preamp_db ?? get().eqPreampDb,
+      parametricBands: payload.parametric_bands ?? get().parametricBands,
+      parametricPreset: payload.parametric_preset ?? "Custom",
+      customParametricPresets: payload.custom_parametric_presets ?? get().customParametricPresets,
+    });
+    if (get().audiophileMode) {
+      void get().refreshSignalPath();
+    }
+  },
+
+  setParametricEq: async (enabled, preampDb, bands, preset) => {
+    set({
+      eqEnabled: enabled,
+      eqMode: "parametric",
+      eqPreampDb: preampDb,
+      parametricBands: bands,
+      parametricPreset: preset,
+    });
+    await invoke("cmd_player_set_parametric_eq", {
+      enabled,
+      preampDb,
+      bands,
+      preset,
+    });
+    if (get().audiophileMode) {
+      void get().refreshSignalPath();
+    }
+  },
+
+  saveParametricPreset: async (name, preampDb, bands) => {
+    const presets = await invoke<Record<string, StoredParametricPreset>>(
+      "cmd_player_save_parametric_preset",
+      { name, preampDb, bands },
+    );
+    set({ customParametricPresets: presets, parametricPreset: name.trim() });
+  },
+
+  deleteParametricPreset: async (name) => {
+    const presets = await invoke<Record<string, StoredParametricPreset>>(
+      "cmd_player_delete_parametric_preset",
+      { name },
+    );
+    set((s) => ({
+      customParametricPresets: presets,
+      parametricPreset: s.parametricPreset === name ? "Custom" : s.parametricPreset,
+    }));
+  },
+
+  loadAutoEqPresets: async () => {
+    try {
+      const presets = await invoke<AutoEqPresetDescriptor[]>("cmd_player_list_autoeq_presets");
+      set({ autoeqPresets: presets });
+    } catch {
+      // Ignore outside Tauri
+    }
+  },
+
+  importAutoEqFile: async () => {
+    const selected = await open({
+      multiple: false,
+      title: "Import AutoEq / Equalizer APO Preset (.txt)",
+      filters: [{ name: "AutoEq Text", extensions: ["txt"] }],
+    });
+    if (!selected || typeof selected !== "string") return null;
+    const parsed = await invoke<ParsedAutoEqProfile>("cmd_player_import_autoeq", {
+      filePath: selected,
+      rawText: null,
+      name: null,
+    });
+    await get().setParametricEq(true, parsed.preamp_db, parsed.bands, parsed.name);
+    return parsed;
+  },
+
+  importAutoEqText: async (rawText, name) => {
+    const parsed = await invoke<ParsedAutoEqProfile>("cmd_player_import_autoeq", {
+      filePath: null,
+      rawText,
+      name: name ?? null,
+    });
+    await get().setParametricEq(true, parsed.preamp_db, parsed.bands, parsed.name);
+    return parsed;
+  },
+
+  refreshSignalPath: async () => {
+    try {
+      const signalPath = await invoke<SignalPathSnapshot>("cmd_player_get_signal_path");
+      set({ signalPath });
+    } catch {
+      // Ignore outside Tauri
+    }
+  },
+
   setReplayGainMode: async (mode) => {
     set({ replayGainMode: mode });
     await invoke("cmd_player_set_replaygain_mode", { mode });
+    if (get().audiophileMode) {
+      void get().refreshSignalPath();
+    }
   },
 
   setAudioPrefs: async (partial) => {
@@ -539,6 +710,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       crossfade_ms: partial.crossfade_ms ?? get().crossfadeMs,
       exponential_volume: partial.exponential_volume ?? get().exponentialVolume,
       auto_mix_enabled: partial.auto_mix_enabled ?? get().autoMixEnabled,
+      audiophile_mode: partial.audiophile_mode ?? get().audiophileMode,
     };
     const saved = await invoke<AudioPrefsPayload>("cmd_player_set_audio_prefs", { prefs: next });
     set({
@@ -546,7 +718,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       crossfadeMs: saved.crossfade_ms,
       exponentialVolume: saved.exponential_volume,
       autoMixEnabled: saved.auto_mix_enabled,
+      audiophileMode: Boolean(saved.audiophile_mode),
     });
+    if (saved.audiophile_mode) {
+      void get().loadAutoEqPresets();
+      void get().refreshSignalPath();
+    }
   },
 
   setPlaybackSpeed: async (speed) => {

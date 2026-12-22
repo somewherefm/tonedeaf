@@ -25,7 +25,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tonedeaf_core::traits::{
-    AudioDeviceInfo, CoreError, LiveStreamSnapshot, PlaybackStateSnapshot, PlaybackStatus,
+    AudioDeviceInfo, CoreError, LiveStreamSnapshot, ParametricBand, PlaybackStateSnapshot,
+    PlaybackStatus, SignalPathSnapshot,
 };
 use tonedeaf_core::AudioBackend;
 use wsola::StereoWsola;
@@ -76,6 +77,16 @@ struct SharedAudioState {
     eq_enabled: AtomicBool,
     eq_generation: AtomicU64,
     eq_gains_bits: [AtomicU32; 10],
+    eq_mode_parametric: AtomicBool,
+    eq_preamp_bits: AtomicU32,
+    eq_parametric_bands: Mutex<Vec<ParametricBand>>,
+    source_codec: Mutex<Option<String>>,
+    source_sample_rate: AtomicU32,
+    source_bit_depth: AtomicU32,
+    source_channels: AtomicU32,
+    output_device_name: Mutex<String>,
+    output_sample_format: Mutex<String>,
+    limiter_active: AtomicBool,
     eof_reached: AtomicBool,
     device_lost: AtomicBool,
     track_meta_queue: Mutex<VecDeque<TrackMetaEntry>>,
@@ -239,6 +250,16 @@ impl RustAudioEngine {
             eq_enabled: AtomicBool::new(false),
             eq_generation: AtomicU64::new(1),
             eq_gains_bits: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
+            eq_mode_parametric: AtomicBool::new(false),
+            eq_preamp_bits: AtomicU32::new(0.0f32.to_bits()),
+            eq_parametric_bands: Mutex::new(Vec::new()),
+            source_codec: Mutex::new(None),
+            source_sample_rate: AtomicU32::new(0),
+            source_bit_depth: AtomicU32::new(0),
+            source_channels: AtomicU32::new(0),
+            output_device_name: Mutex::new("Default Device".to_string()),
+            output_sample_format: Mutex::new("32-bit Float".to_string()),
+            limiter_active: AtomicBool::new(false),
             eof_reached: AtomicBool::new(false),
             device_lost: AtomicBool::new(false),
             track_meta_queue: Mutex::new(VecDeque::new()),
@@ -466,11 +487,99 @@ impl AudioBackend for RustAudioEngine {
     }
 
     fn set_eq_bands(&self, gains_db: &[f32; 10]) -> Result<(), CoreError> {
+        self.shared
+            .eq_mode_parametric
+            .store(false, Ordering::Release);
         for (i, &g) in gains_db.iter().enumerate() {
             self.shared.eq_gains_bits[i].store(g.clamp(-12.0, 12.0).to_bits(), Ordering::Release);
         }
         self.shared.eq_generation.fetch_add(1, Ordering::AcqRel);
         Ok(())
+    }
+
+    fn set_parametric_eq(
+        &self,
+        enabled: bool,
+        preamp_db: f32,
+        bands: &[ParametricBand],
+    ) -> Result<(), CoreError> {
+        self.shared.eq_enabled.store(enabled, Ordering::Release);
+        self.shared
+            .eq_mode_parametric
+            .store(true, Ordering::Release);
+        self.shared
+            .eq_preamp_bits
+            .store(preamp_db.clamp(-24.0, 12.0).to_bits(), Ordering::Release);
+        if let Ok(mut guard) = self.shared.eq_parametric_bands.lock() {
+            *guard = bands.to_vec();
+        }
+        self.shared.eq_generation.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    fn signal_path(&self) -> SignalPathSnapshot {
+        let source_sr = self.shared.source_sample_rate.load(Ordering::Acquire);
+        let source_bd = self.shared.source_bit_depth.load(Ordering::Acquire);
+        let source_ch = self.shared.source_channels.load(Ordering::Acquire);
+        let out_sr = self.shared.device_sample_rate.load(Ordering::Acquire);
+        let source_codec = self
+            .shared
+            .source_codec
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let output_device = self
+            .shared
+            .output_device_name
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "Default Device".to_string());
+        let output_sample_format = self
+            .shared
+            .output_sample_format
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "32-bit Float".to_string());
+        let eq_active = self.shared.eq_enabled.load(Ordering::Acquire);
+        let is_param = self.shared.eq_mode_parametric.load(Ordering::Acquire);
+        let (eq_mode, eq_band_count, preamp_db) = if is_param {
+            let count = self
+                .shared
+                .eq_parametric_bands
+                .lock()
+                .map(|g| g.iter().filter(|b| b.enabled).count())
+                .unwrap_or(0);
+            let pre = f32::from_bits(self.shared.eq_preamp_bits.load(Ordering::Acquire));
+            ("parametric".to_string(), count, pre)
+        } else {
+            ("graphic".to_string(), 10, 0.0)
+        };
+        let rg_linear = f32::from_bits(self.shared.active_rg_bits.load(Ordering::Acquire));
+        let replaygain_db = if (rg_linear - 1.0).abs() > 0.005 {
+            Some(20.0 * rg_linear.max(0.001).log10())
+        } else {
+            None
+        };
+        let playback_speed = f32::from_bits(self.shared.playback_speed_bits.load(Ordering::Acquire));
+        let limiter_active = self.shared.limiter_active.load(Ordering::Acquire);
+
+        SignalPathSnapshot {
+            source_codec,
+            source_sample_rate: (source_sr > 0).then_some(source_sr),
+            source_bit_depth: (source_bd > 0).then_some(source_bd),
+            source_channels: (source_ch > 0).then_some(source_ch as u16),
+            resampled: source_sr > 0 && out_sr > 0 && source_sr != out_sr,
+            output_sample_rate: out_sr,
+            output_device,
+            output_sample_format,
+            eq_active,
+            eq_mode,
+            eq_band_count,
+            preamp_db,
+            replaygain_db,
+            playback_speed,
+            limiter_active,
+        }
     }
 
     fn set_volume_curve_exponential(&self, enabled: bool) -> Result<(), CoreError> {
@@ -589,6 +698,18 @@ fn build_cpal_output(
     let prev_sr = shared
         .device_sample_rate
         .swap(sample_rate, Ordering::AcqRel);
+    if let Ok(mut dev_name) = shared.output_device_name.lock() {
+        *dev_name = actual_name.clone();
+    }
+    if let Ok(mut fmt_name) = shared.output_sample_format.lock() {
+        *fmt_name = match default_cfg.sample_format() {
+            SampleFormat::F32 => "32-bit Float",
+            SampleFormat::I16 => "16-bit Int",
+            SampleFormat::U16 => "16-bit Uint",
+            _ => "PCM",
+        }
+        .to_string();
+    }
     if prev_sr > 0 && prev_sr != sample_rate {
         let prev_frames = shared.played_frames.load(Ordering::Acquire);
         let scaled = (prev_frames * sample_rate as u64) / prev_sr as u64;
@@ -702,12 +823,20 @@ fn fill_output_f32(
 ) {
     let eq_gen = shared.eq_generation.load(Ordering::Acquire);
     if eq_gen != *last_eq_gen {
-        *last_eq_gen = eq_gen;
         let enabled = shared.eq_enabled.load(Ordering::Acquire);
-        let gains: [f32; 10] = std::array::from_fn(|i| {
-            f32::from_bits(shared.eq_gains_bits[i].load(Ordering::Acquire))
-        });
-        eq.update_gains(enabled, &gains);
+        if shared.eq_mode_parametric.load(Ordering::Acquire) {
+            if let Ok(bands) = shared.eq_parametric_bands.try_lock() {
+                let preamp_db = f32::from_bits(shared.eq_preamp_bits.load(Ordering::Acquire));
+                eq.update_parametric(enabled, preamp_db, &bands);
+                *last_eq_gen = eq_gen;
+            }
+        } else {
+            let gains: [f32; 10] = std::array::from_fn(|i| {
+                f32::from_bits(shared.eq_gains_bits[i].load(Ordering::Acquire))
+            });
+            eq.update_gains(enabled, &gains);
+            *last_eq_gen = eq_gen;
+        }
     }
 
     let active_gen = shared.generation.load(Ordering::Acquire);
@@ -739,6 +868,7 @@ fn fill_output_f32(
     };
 
     let mut frames_in_current_track = 0u64;
+    let mut hit_limiter = false;
     for out_frame in data.chunks_exact_mut(out_channels) {
         if *current_gain < target_vol {
             *current_gain = (*current_gain + ramp_step).min(target_vol);
@@ -791,10 +921,12 @@ fn fill_output_f32(
                 let rg_l = frame.l * *current_rg;
                 let rg_r = frame.r * *current_rg;
                 let [eq_l, eq_r] = eq.process_stereo(rg_l, rg_r);
-                [
-                    soft_limit(eq_l * *current_gain),
-                    soft_limit(eq_r * *current_gain),
-                ]
+                let pre_l = eq_l * *current_gain;
+                let pre_r = eq_r * *current_gain;
+                if pre_l.abs() > 0.92 || pre_r.abs() > 0.92 {
+                    hit_limiter = true;
+                }
+                [soft_limit(pre_l), soft_limit(pre_r)]
             } else {
                 if status == PlaybackStatus::Playing && is_live {
                     *live_rebuffering = true;
@@ -821,6 +953,7 @@ fn fill_output_f32(
             }
         }
     }
+    shared.limiter_active.store(hit_limiter, Ordering::Release);
 
     if frames_in_current_track > 0 {
         shared
@@ -1057,6 +1190,13 @@ fn decode_worker(
                     }
                     prewarmed_next_uri = None;
                     shared.cancel_cloud_reader();
+                    if let Ok(mut c) = shared.source_codec.lock() {
+                        *c = None;
+                    }
+                    shared.source_sample_rate.store(0, Ordering::Release);
+                    shared.source_bit_depth.store(0, Ordering::Release);
+                    shared.source_channels.store(0, Ordering::Release);
+                    shared.limiter_active.store(false, Ordering::Release);
                     ready_frames.clear();
                     pending_idx = 0;
                 }
@@ -1117,6 +1257,18 @@ fn decode_worker(
 
                     match open_res {
                         Ok(dec) => {
+                            if let Ok(mut c) = shared.source_codec.lock() {
+                                *c = Some(dec.codec_name.clone());
+                            }
+                            shared
+                                .source_sample_rate
+                                .store(dec.sample_rate, Ordering::Release);
+                            shared
+                                .source_bit_depth
+                                .store(dec.bit_depth.unwrap_or(0), Ordering::Release);
+                            shared
+                                .source_channels
+                                .store(dec._channels as u32, Ordering::Release);
                             shared.clear_and_set_track_meta(seq, uri, dec.duration_ms);
                             let out_sr = output.as_ref().map(|o| o.sample_rate).unwrap_or(48_000);
                             resampler = if dec.sample_rate != out_sr {
@@ -1724,6 +1876,16 @@ mod tests {
             eq_enabled: AtomicBool::new(false),
             eq_generation: AtomicU64::new(1),
             eq_gains_bits: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
+            eq_mode_parametric: AtomicBool::new(false),
+            eq_preamp_bits: AtomicU32::new(0.0f32.to_bits()),
+            eq_parametric_bands: Mutex::new(Vec::new()),
+            source_codec: Mutex::new(None),
+            source_sample_rate: AtomicU32::new(0),
+            source_bit_depth: AtomicU32::new(0),
+            source_channels: AtomicU32::new(0),
+            output_device_name: Mutex::new("Default Device".to_string()),
+            output_sample_format: Mutex::new("32-bit Float".to_string()),
+            limiter_active: AtomicBool::new(false),
             eof_reached: AtomicBool::new(false),
             device_lost: AtomicBool::new(false),
             track_meta_queue: Mutex::new(VecDeque::new()),

@@ -287,6 +287,66 @@ export interface HistoryEntry {
 
 export type ReplayGainMode = "off" | "track" | "album";
 
+export type EqMode = "graphic" | "parametric";
+
+export type EqFilterType =
+  | "peaking"
+  | "low_shelf"
+  | "high_shelf"
+  | "low_pass"
+  | "high_pass"
+  | "band_pass";
+
+export type EqChannel = "stereo" | "left" | "right";
+
+export interface ParametricBand {
+  enabled: boolean;
+  filter_type: EqFilterType;
+  freq_hz: number;
+  gain_db: number;
+  q: number;
+  channel: EqChannel;
+}
+
+export interface StoredParametricPreset {
+  preamp_db: number;
+  bands: ParametricBand[];
+}
+
+export interface AutoEqPresetDescriptor {
+  id: string;
+  name: string;
+  category: string;
+  target: string;
+  preamp_db: number;
+  bands: ParametricBand[];
+}
+
+export interface ParsedAutoEqProfile {
+  name: string;
+  preamp_db: number;
+  bands: ParametricBand[];
+  warnings: string[];
+}
+
+export interface SignalPathSnapshot {
+  source_codec: string | null;
+  source_sample_rate: number | null;
+  source_bit_depth: number | null;
+  source_channels: number | null;
+  resampled: boolean;
+  output_sample_rate: number;
+  output_device: string;
+  output_sample_format: string;
+  eq_active: boolean;
+  eq_mode: string;
+  eq_band_count: number;
+  preamp_db: number;
+  replaygain_db: number | null;
+  playback_speed: number;
+  limiter_active: boolean;
+}
+
 export interface EqSettingsPayload {
   enabled: boolean;
   gains_db: number[];
@@ -294,6 +354,11 @@ export interface EqSettingsPayload {
   device_key?: string;
   device_label?: string;
   custom_presets?: Record<string, number[]>;
+  mode?: EqMode;
+  preamp_db?: number;
+  parametric_bands?: ParametricBand[];
+  parametric_preset?: string;
+  custom_parametric_presets?: Record<string, StoredParametricPreset>;
 }
 
 export interface AudioPrefsPayload {
@@ -301,6 +366,7 @@ export interface AudioPrefsPayload {
   crossfade_ms: number;
   exponential_volume: boolean;
   auto_mix_enabled: boolean;
+  audiophile_mode?: boolean;
 }
 
 export interface UnparsableFile {

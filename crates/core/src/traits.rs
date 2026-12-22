@@ -46,6 +46,67 @@ pub enum PlaybackStatus {
     Paused,
 }
 
+pub const MAX_PARAMETRIC_BANDS: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EqMode {
+    #[default]
+    Graphic,
+    Parametric,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EqFilterType {
+    #[default]
+    Peaking,
+    LowShelf,
+    HighShelf,
+    LowPass,
+    HighPass,
+    BandPass,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EqChannel {
+    #[default]
+    Stereo,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParametricBand {
+    pub enabled: bool,
+    pub filter_type: EqFilterType,
+    pub freq_hz: f32,
+    pub gain_db: f32,
+    pub q: f32,
+    #[serde(default)]
+    pub channel: EqChannel,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SignalPathSnapshot {
+    pub source_codec: Option<String>,
+    pub source_sample_rate: Option<u32>,
+    pub source_bit_depth: Option<u32>,
+    pub source_channels: Option<u16>,
+    pub resampled: bool,
+    pub output_sample_rate: u32,
+    pub output_device: String,
+    pub output_sample_format: String,
+    pub eq_active: bool,
+    pub eq_mode: String,
+    pub eq_band_count: usize,
+    pub preamp_db: f32,
+    pub replaygain_db: Option<f32>,
+    pub playback_speed: f32,
+    pub limiter_active: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaybackStateSnapshot {
     pub status: PlaybackStatus,
@@ -99,6 +160,17 @@ pub trait AudioBackend: Send + Sync {
         Ok(())
     }
     fn set_eq_bands(&self, gains_db: &[f32; 10]) -> Result<(), CoreError>;
+    fn set_parametric_eq(
+        &self,
+        _enabled: bool,
+        _preamp_db: f32,
+        _bands: &[ParametricBand],
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn signal_path(&self) -> SignalPathSnapshot {
+        SignalPathSnapshot::default()
+    }
     fn set_volume_curve_exponential(&self, _enabled: bool) -> Result<(), CoreError> {
         Ok(())
     }

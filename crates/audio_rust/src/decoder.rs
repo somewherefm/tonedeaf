@@ -31,9 +31,33 @@ pub struct OpenedDecoder {
     codec: CodecBackend,
     pub sample_rate: u32,
     pub _channels: usize,
+    pub bit_depth: Option<u32>,
+    pub codec_name: String,
     pub duration_ms: u64,
     sample_buf: Option<SampleBuffer<f32>>,
     sample_spec: Option<SignalSpec>,
+}
+
+fn friendly_codec_name(codec: symphonia::core::codecs::CodecType) -> String {
+    use symphonia::core::codecs::*;
+    match codec {
+        CODEC_TYPE_FLAC => "FLAC".into(),
+        CODEC_TYPE_ALAC => "ALAC".into(),
+        CODEC_TYPE_MP3 => "MP3".into(),
+        CODEC_TYPE_AAC => "AAC".into(),
+        CODEC_TYPE_VORBIS => "Vorbis".into(),
+        CODEC_TYPE_OPUS => "Opus".into(),
+        CODEC_TYPE_PCM_S16LE
+        | CODEC_TYPE_PCM_S16BE
+        | CODEC_TYPE_PCM_S24LE
+        | CODEC_TYPE_PCM_S24BE
+        | CODEC_TYPE_PCM_S32LE
+        | CODEC_TYPE_PCM_S32BE
+        | CODEC_TYPE_PCM_F32LE
+        | CODEC_TYPE_PCM_F32BE
+        | CODEC_TYPE_PCM_U8 => "WAV / PCM".into(),
+        _ => "Audio".into(),
+    }
 }
 
 pub fn uri_to_local_path(uri: &str) -> &str {
@@ -169,6 +193,8 @@ impl OpenedDecoder {
         let params = track.codec_params.clone();
         let channels = params.channels.map(|c| c.count()).unwrap_or(2).max(1);
         let sample_rate = params.sample_rate.unwrap_or(48_000);
+        let bit_depth = params.bits_per_sample;
+        let codec_name = friendly_codec_name(params.codec);
 
         let duration_ms = match (params.n_frames, params.sample_rate) {
             (Some(frames), Some(sr)) if sr > 0 => (frames * 1000) / sr as u64,
@@ -206,6 +232,8 @@ impl OpenedDecoder {
             codec,
             sample_rate: effective_sr,
             _channels: channels,
+            bit_depth,
+            codec_name,
             duration_ms,
             sample_buf: None,
             sample_spec: None,
