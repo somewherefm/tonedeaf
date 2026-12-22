@@ -30,6 +30,7 @@
 | `zustand` | State management | MIT |
 | `@tanstack/react-virtual` | Virtualized grids and track lists | MIT |
 | `lucide-react` | Vector icons | ISC |
+| `three` | Lazy-loaded WebGL 3D CD Shelf & Open Jewel Case (`cd-experience` plugin) | MIT |
 | `tailwindcss` / `@tailwindcss/vite` | Utility CSS styling | MIT |
 | `vite` / `typescript` | Build tooling & type-checking | MIT / Apache-2.0 |
 
@@ -44,3 +45,10 @@
 | Source | Author | Purpose | License |
 |---|---|---|---|
 | [AutoEq](https://github.com/jaakkopasanen/AutoEq) | Jaakko Pasanen | Optional searchable IEM & headphone parametric EQ database fetched on demand | MIT |
+
+## Adapted Open-Source Components
+
+| Source | Author | Purpose | License |
+|---|---|---|---|
+| [spotify-reimagined](https://github.com/WhiteRafalicu/spotify-reimagined) | WhiteRafalicu (includes [cd-case](https://github.com/annnguyentt/vibe-coding/tree/main/cd-case) by Ann Nguyen) | Jewel-case geometry, polycarbonate glass refraction shaders, procedural wood/spine bookcase & booklet adapted for `src/plugins/cd-experience/shelf3d/` | MIT |
+| [CDPlayer](https://github.com/Kizarov3/CDPlayer) | Kizarov3 | CLV square-root data-side track ring math, brushed silver diffraction/laser rendering, disc inertia, and 48-band auto-gained spectrum visualizer adapted for `src/plugins/cd-experience/NowPlayingCdStage.tsx` | MIT |
