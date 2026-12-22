@@ -4,8 +4,8 @@
   <p>A fast, local-first lossless music player for Windows built with Rust and Tauri 2.</p>
 
   <p>
-    <a href="https://github.com/somewherefm/tonedeaf/releases/tag/v1.4.0">
-      <img src="https://img.shields.io/badge/release-v1.4.0-e11d48?style=flat-square" alt="Release v1.4.0" />
+    <a href="https://github.com/somewherefm/tonedeaf/releases/tag/v1.5.0">
+      <img src="https://img.shields.io/badge/release-v1.5.0-e11d48?style=flat-square" alt="Release v1.5.0" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square" alt="License: MIT" />
@@ -105,8 +105,13 @@ npm run tauri build
 cargo test --workspace
 ```
 
+### Audiophile Mode & Modular Add-ons
+- **Audiophile Mode (Opt-in):** 32-band `f64`-precision Parametric EQ with per-band channel routing & preamp, Equalizer APO / AutoEq `.txt` import & export, searchable ETag-cached `jaakkopasanen/AutoEq` database, live Signal Path readout, and Windows **WASAPI Exclusive** bit-perfect Follow Track output.
+- **Modular Skins & Installable Plugins (`.tdskin` / `.tdplugin`):** Only `Default Clean` (Light/Dark + 5 palettes) and the toggleable Google Drive integration are built in; `Spotify TUI`, `Cupid Retro`, `Online Radio`, and `CD Shelf & Visualizer` install on demand from the Marketplace.
+- **3D CD Shelf, Jewel Case & Visualizer (`cd-experience`):** Lazy-loaded WebGL 3D CD bookcase with Walnut/Birch/Minimal finishes, refracting hinged 3D open jewel case with interactive tracklist booklet, CLV spinning CD with red optical laser tracking, and 48-band auto-gained spectrum visualizer.
+
 ### Prebuilt Windows Releases
-Download `tonedeaf_1.4.0_x64-setup.exe` (installer) from the [GitHub Releases](https://github.com/somewherefm/tonedeaf/releases) page.
+Download `tonedeaf_1.5.0_x64-setup.exe` (installer) from the [GitHub Releases](https://github.com/somewherefm/tonedeaf/releases) page.
 
 > **Note:** Prebuilt `.exe` binaries are currently **unsigned**, so Windows SmartScreen may show a warning on first launch (*More info → Run anyway*).
 
@@ -114,6 +119,7 @@ Download `tonedeaf_1.4.0_x64-setup.exe` (installer) from the [GitHub Releases](h
 - **v1.2 (Shipped):** Skin Engine (`.tdskin` + hardened CSSOM sanitizer) & Spotify TUI structural skin
 - **v1.3 (Shipped):** Plugins Engine, Network/Offline controls & Online Radio (`Radio-Browser.info`)
 - **v1.4 (Shipped):** Personal Google Drive Cloud Library, plain-language Settings UX redesign, & Free Community Marketplace (`somewherefm/tonedeaf-marketplace`)
+- **v1.5 (Shipped):** Audiophile Mode (32-band Parametric EQ, AutoEq DB, WASAPI Exclusive Follow Track), modular `.tdskin`/`.tdplugin` Marketplace architecture, Cupid Retro skin, and Lite 3D CD Shelf / Open Jewel Case / CLV Spinning CD & 48-band Visualizer
 - **v2.0:** Android companion powered by `crates/core` + Media3
 
 ## License
