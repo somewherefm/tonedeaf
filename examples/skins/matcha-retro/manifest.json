@@ -1,0 +1,59 @@
+{
+  "id": "matcha-retro",
+  "name": "Matcha Retro",
+  "author": "tonedeaf",
+  "version": "1.1.0",
+  "description": "Cohesive matcha green & warm cream external .tdskin pack for the Retro Window layout.",
+  "api_version": 1,
+  "base_layout": "retro-window",
+  "custom_css": "skin.css",
+  "schemes": [
+    {
+      "id": "matcha",
+      "name": "Matcha",
+      "modes": ["light", "dark"],
+      "light": {
+        "bg-canvas": "#f4f7ee",
+        "bg-sidebar": "#cfdcc5",
+        "bg-surface": "#fcfef8",
+        "bg-surface-hover": "#ebf2e2",
+        "border-subtle": "#9ab389",
+        "text-primary": "#23331f",
+        "text-secondary": "#546b4b",
+        "accent": "#4a7c3a",
+        "accent-soft": "rgba(74, 124, 58, 0.14)",
+        "border-width": "2px",
+        "radius-card": "12px",
+        "radius-control": "8px"
+      },
+      "dark": {
+        "bg-canvas": "#1f2a1d",
+        "bg-sidebar": "#151d14",
+        "bg-surface": "#273524",
+        "bg-surface-hover": "#31422e",
+        "border-subtle": "#4e6646",
+        "text-primary": "#e8f0e2",
+        "text-secondary": "#a5bba0",
+        "accent": "#95cc7a",
+        "accent-soft": "rgba(149, 204, 122, 0.18)",
+        "border-width": "2px",
+        "radius-card": "12px",
+        "radius-control": "8px"
+      }
+    }
+  ],
+  "parameters": [
+    {
+      "id": "ornaments",
+      "label": "Pixel Ornaments",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "dot_backdrop",
+      "label": "Polka-Dot Backdrop",
+      "type": "boolean",
+      "default": true
+    }
+  ]
+}

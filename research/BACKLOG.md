@@ -9,7 +9,8 @@
 
 ## Structural Skinpacks (Desktop & future Android)
 - [ ] **Winamp / Nextamp** classic skinpack (LED clock, spectrum bars, marquee, collapsible 10-band EQ deck, tabbed library/radio/podcast panel).
-- [ ] **Auraloom-inspired** skinpacks (*Vinyl*, *Neumorphic*, *Cupid* retro desktop window).
+- [ ] **Auraloom-inspired** skinpacks (*Vinyl*, *Neumorphic*) — *Cupid* (`retro-window` / `cupid-retro` + `matcha-retro.tdskin`) v1 built on `feat/retro-window-skin`.
+- [ ] **Skin Polish Pass:** Visually refine and upgrade all available skins (`Clean`, `Spotify TUI`, `Cupid Retro` / `retro-window`, and Marketplace `.tdskin` packs) across light/dark schemes, card spacing, typography, and view-specific states.
 - [ ] **CD Hi-Fi Deck** skinpack.
 - [ ] **Deckade / ClickWheel** retro tactile skinpacks.
 

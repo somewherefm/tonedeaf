@@ -69,7 +69,8 @@ use tonedeaf_core::plugins::{
     ONLINE_RADIO_PLUGIN_ID,
 };
 use tonedeaf_core::skins::{
-    build_builtin_spotify_tui_css, build_skin_css_with_placeholders, builtin_clean_skin_summary,
+    build_builtin_cupid_retro_css, build_builtin_spotify_tui_css,
+    build_skin_css_with_placeholders, builtin_clean_skin_summary, builtin_cupid_retro_summary,
     builtin_spotify_tui_summary, ingest_skin_zip, inspect_skin_zip, load_all_skins,
     summary_from_record, CachedSkinRecord, LocalSkinInspection, SkinSummary,
 };
@@ -1232,6 +1233,27 @@ fn build_active_skin_payload(
         };
     }
 
+    if requested_skin == "cupid-retro" {
+        params
+            .entry("ornaments".to_string())
+            .or_insert_with(|| serde_json::json!(true));
+        params
+            .entry("dot_backdrop".to_string())
+            .or_insert_with(|| serde_json::json!(true));
+        let (scheme_id, css_template, scheme_modes) =
+            build_builtin_cupid_retro_css(&requested_scheme);
+        return ActiveSkinPayload {
+            skin_id: "cupid-retro".to_string(),
+            scheme_id,
+            scheme_modes,
+            base_layout: "retro-window".to_string(),
+            params,
+            css_template,
+            asset_files: std::collections::HashMap::new(),
+            warnings,
+        };
+    }
+
     if let Some(record) = registry.iter().find(|r| r.manifest.id == requested_skin) {
         for spec in &record.manifest.parameters {
             params
@@ -1288,7 +1310,11 @@ fn cmd_list_skins(state: State<'_, AppState>) -> Result<Vec<SkinSummary>, String
     let (records, _warnings) = load_all_skins(&state.skins_dir, &state.skins_cache_dir);
     let mut reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
     *reg = records;
-    let mut list = vec![builtin_clean_skin_summary(), builtin_spotify_tui_summary()];
+    let mut list = vec![
+        builtin_clean_skin_summary(),
+        builtin_spotify_tui_summary(),
+        builtin_cupid_retro_summary(),
+    ];
     list.extend(reg.iter().map(summary_from_record));
     Ok(list)
 }
@@ -1312,6 +1338,7 @@ fn cmd_set_active_skin(
     let reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
     if skin_id != "clean"
         && skin_id != "spotify-tui"
+        && skin_id != "cupid-retro"
         && !reg.iter().any(|r| r.manifest.id == skin_id)
     {
         return Err(format!("Unknown skin '{}'", skin_id));
@@ -1381,7 +1408,7 @@ fn cmd_import_local_skin(
 
 #[tauri::command]
 fn cmd_remove_skin(state: State<'_, AppState>, skin_id: String) -> Result<(), String> {
-    if skin_id == "clean" || skin_id == "spotify-tui" {
+    if skin_id == "clean" || skin_id == "spotify-tui" || skin_id == "cupid-retro" {
         return Err("Cannot remove built-in skin".to_string());
     }
     let cache_subdir = state.skins_cache_dir.join(&skin_id);
@@ -1471,6 +1498,8 @@ async fn cmd_marketplace_fetch_catalog(
     installed_skins.insert(clean.id, clean.version);
     let tui = builtin_spotify_tui_summary();
     installed_skins.insert(tui.id, tui.version);
+    let retro = builtin_cupid_retro_summary();
+    installed_skins.insert(retro.id, retro.version);
     {
         let reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
         for rec in reg.iter() {

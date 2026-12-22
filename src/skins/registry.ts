@@ -1,5 +1,9 @@
 import { CleanDesktopShell } from "./CleanSkinShell";
 import {
+  RetroWindowDesktopShell,
+  RetroWindowMiniPlayerShell,
+} from "./RetroWindowSkinShell";
+import {
   handleTuiKeyDown,
   TuiDesktopShell,
   TuiMiniPlayerShell,
@@ -16,6 +20,11 @@ export const SKIN_SHELLS: Record<string, SkinShell> = {
     DesktopShell: TuiDesktopShell,
     MiniPlayerShell: TuiMiniPlayerShell,
     handleKeyDown: handleTuiKeyDown,
+  },
+  "retro-window": {
+    id: "retro-window",
+    DesktopShell: RetroWindowDesktopShell,
+    MiniPlayerShell: RetroWindowMiniPlayerShell,
   },
 };
 

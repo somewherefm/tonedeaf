@@ -91,7 +91,7 @@
         },
         "base_layout": {
           "type": "string",
-          "enum": ["clean", "tui"]
+          "enum": ["clean", "tui", "retro-window"]
         },
         "tags": {
           "type": "array",

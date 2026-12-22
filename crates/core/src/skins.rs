@@ -239,7 +239,10 @@ fn validate_manifest(manifest: &SkinManifest) -> Result<(), CoreError> {
             manifest.api_version, SKIN_API_VERSION
         )));
     }
-    if manifest.base_layout != "clean" && manifest.base_layout != "tui" {
+    if manifest.base_layout != "clean"
+        && manifest.base_layout != "tui"
+        && manifest.base_layout != "retro-window"
+    {
         return Err(CoreError::Storage(format!(
             "unknown base_layout '{}'",
             manifest.base_layout
@@ -1053,6 +1056,356 @@ pub fn build_skin_css_with_placeholders(
     (css, scheme.modes.clone())
 }
 
+pub fn builtin_cupid_retro_summary() -> SkinSummary {
+    SkinSummary {
+        id: "cupid-retro".into(),
+        name: "Cupid Retro".into(),
+        author: "tonedeaf".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        description: Some(
+            "Auraloom-inspired retro pixel desktop window layout with tactile 3D transport buttons, star seek bar, and paired classic OS schemes."
+                .into(),
+        ),
+        base_layout: "retro-window".into(),
+        builtin: true,
+        sha256: "builtin".into(),
+        cache_dir: None,
+        schemes: vec![
+            SkinSchemeInfo {
+                id: "cupid".into(),
+                name: "Cupid".into(),
+                modes: vec!["dark".into(), "light".into()],
+            },
+            SkinSchemeInfo {
+                id: "win98".into(),
+                name: "Win98 Classic".into(),
+                modes: vec!["light".into(), "dark".into()],
+            },
+            SkinSchemeInfo {
+                id: "platinum".into(),
+                name: "Platinum OS".into(),
+                modes: vec!["light".into(), "dark".into()],
+            },
+            SkinSchemeInfo {
+                id: "amber-crt".into(),
+                name: "Amber CRT".into(),
+                modes: vec!["dark".into()],
+            },
+        ],
+        parameters: vec![
+            SkinParameterSpec {
+                id: "ornaments".into(),
+                label: "Pixel Ornaments".into(),
+                param_type: "boolean".into(),
+                default: serde_json::json!(true),
+                options: None,
+                min: None,
+                max: None,
+                step: None,
+            },
+            SkinParameterSpec {
+                id: "dot_backdrop".into(),
+                label: "Polka-Dot Backdrop".into(),
+                param_type: "boolean".into(),
+                default: serde_json::json!(true),
+                options: None,
+                min: None,
+                max: None,
+                step: None,
+            },
+        ],
+    }
+}
+
+struct RetroPalette<'a> {
+    selector: &'a str,
+    desktop: &'a str,
+    bar: &'a str,
+    bar_ink: &'a str,
+    bar_muted: &'a str,
+    bar_elevated: &'a str,
+    bar_border: &'a str,
+    win_bg: &'a str,
+    win_card: &'a str,
+    win_hover: &'a str,
+    win_border: &'a str,
+    win_inner_border: &'a str,
+    win_highlight: &'a str,
+    win_shadow: &'a str,
+    win_ink: &'a str,
+    win_muted: &'a str,
+    titlebar_from: &'a str,
+    titlebar_to: &'a str,
+    titlebar_ink: &'a str,
+    accent: &'a str,
+    accent_soft: &'a str,
+    accent_fg: &'a str,
+    star: &'a str,
+    dot: &'a str,
+}
+
+fn retro_palette_block(p: &RetroPalette<'_>) -> String {
+    format!(
+        "{selector} {{\n\
+  --bg-canvas: {win_bg};\n\
+  --bg-sidebar: {desktop};\n\
+  --bg-surface: {win_card};\n\
+  --bg-surface-hover: {win_hover};\n\
+  --border-subtle: {win_inner_border};\n\
+  --text-primary: {win_ink};\n\
+  --text-secondary: {win_muted};\n\
+  --accent: {accent};\n\
+  --accent-soft: {accent_soft};\n\
+  --accent-foreground: {accent_fg};\n\
+  --border-width: 2px;\n\
+  --radius-card: 12px;\n\
+  --radius-control: 8px;\n\
+  --shadow-card: 4px 5px 0 {win_shadow};\n\
+  --rw-desktop: {desktop};\n\
+  --rw-bar: {bar};\n\
+  --rw-bar-ink: {bar_ink};\n\
+  --rw-bar-muted: {bar_muted};\n\
+  --rw-bar-elevated: {bar_elevated};\n\
+  --rw-bar-border: {bar_border};\n\
+  --rw-win-bg: {win_bg};\n\
+  --rw-win-card: {win_card};\n\
+  --rw-win-border: {win_border};\n\
+  --rw-win-inner-border: {win_inner_border};\n\
+  --rw-win-highlight: {win_highlight};\n\
+  --rw-win-shadow: {win_shadow};\n\
+  --rw-titlebar-from: {titlebar_from};\n\
+  --rw-titlebar-to: {titlebar_to};\n\
+  --rw-titlebar-ink: {titlebar_ink};\n\
+  --rw-star: {star};\n\
+  --rw-dot: {dot};\n\
+}}\n",
+        selector = p.selector,
+        desktop = p.desktop,
+        bar = p.bar,
+        bar_ink = p.bar_ink,
+        bar_muted = p.bar_muted,
+        bar_elevated = p.bar_elevated,
+        bar_border = p.bar_border,
+        win_bg = p.win_bg,
+        win_card = p.win_card,
+        win_hover = p.win_hover,
+        win_border = p.win_border,
+        win_inner_border = p.win_inner_border,
+        win_highlight = p.win_highlight,
+        win_shadow = p.win_shadow,
+        win_ink = p.win_ink,
+        win_muted = p.win_muted,
+        titlebar_from = p.titlebar_from,
+        titlebar_to = p.titlebar_to,
+        titlebar_ink = p.titlebar_ink,
+        accent = p.accent,
+        accent_soft = p.accent_soft,
+        accent_fg = p.accent_fg,
+        star = p.star,
+        dot = p.dot,
+    )
+}
+
+pub fn build_builtin_cupid_retro_css(scheme_id: &str) -> (String, String, Vec<String>) {
+    match scheme_id {
+        "win98" => {
+            let mut css = retro_palette_block(&RetroPalette {
+                selector: ":root[data-skin=\"cupid-retro\"][data-mode=\"light\"]",
+                desktop: "#008080",
+                bar: "#c0c0c0",
+                bar_ink: "#111111",
+                bar_muted: "#404040",
+                bar_elevated: "#dfdfdf",
+                bar_border: "#404040",
+                win_bg: "#c0c0c0",
+                win_card: "#dfdfdf",
+                win_hover: "#efefef",
+                win_border: "#222222",
+                win_inner_border: "#808080",
+                win_highlight: "#ffffff",
+                win_shadow: "rgba(0, 0, 0, 0.55)",
+                win_ink: "#111111",
+                win_muted: "#444444",
+                titlebar_from: "#000080",
+                titlebar_to: "#1084d0",
+                titlebar_ink: "#ffffff",
+                accent: "#000080",
+                accent_soft: "rgba(0, 0, 128, 0.14)",
+                accent_fg: "#ffffff",
+                star: "#f4d03f",
+                dot: "rgba(255, 255, 255, 0.12)",
+            });
+            css.push_str(&retro_palette_block(&RetroPalette {
+                selector: ":root[data-skin=\"cupid-retro\"][data-mode=\"dark\"]",
+                desktop: "#1b262c",
+                bar: "#24292e",
+                bar_ink: "#e6edf3",
+                bar_muted: "#9aa5b1",
+                bar_elevated: "#323840",
+                bar_border: "#525c66",
+                win_bg: "#2b3036",
+                win_card: "#353c43",
+                win_hover: "#404852",
+                win_border: "#0e1114",
+                win_inner_border: "#5a6570",
+                win_highlight: "#4c5560",
+                win_shadow: "rgba(0, 0, 0, 0.65)",
+                win_ink: "#eef2f6",
+                win_muted: "#aeb8c2",
+                titlebar_from: "#204468",
+                titlebar_to: "#2e5b88",
+                titlebar_ink: "#f2f6fa",
+                accent: "#4d8ac8",
+                accent_soft: "rgba(77, 138, 200, 0.2)",
+                accent_fg: "#ffffff",
+                star: "#f4d03f",
+                dot: "rgba(255, 255, 255, 0.08)",
+            }));
+            ("win98".into(), css, vec!["light".into(), "dark".into()])
+        }
+        "platinum" => {
+            let mut css = retro_palette_block(&RetroPalette {
+                selector: ":root[data-skin=\"cupid-retro\"][data-mode=\"light\"]",
+                desktop: "#7b849b",
+                bar: "#d8dae0",
+                bar_ink: "#1c202a",
+                bar_muted: "#4f5666",
+                bar_elevated: "#eceef2",
+                bar_border: "#8e94a4",
+                win_bg: "#e6e6e8",
+                win_card: "#f4f4f6",
+                win_hover: "#ffffff",
+                win_border: "#2a2e38",
+                win_inner_border: "#a7abb5",
+                win_highlight: "#ffffff",
+                win_shadow: "rgba(24, 28, 38, 0.42)",
+                win_ink: "#1e222b",
+                win_muted: "#575d6b",
+                titlebar_from: "#e0e2e8",
+                titlebar_to: "#c9cdd8",
+                titlebar_ink: "#1e222b",
+                accent: "#3b5998",
+                accent_soft: "rgba(59, 89, 152, 0.14)",
+                accent_fg: "#ffffff",
+                star: "#e09f3e",
+                dot: "rgba(255, 255, 255, 0.18)",
+            });
+            css.push_str(&retro_palette_block(&RetroPalette {
+                selector: ":root[data-skin=\"cupid-retro\"][data-mode=\"dark\"]",
+                desktop: "#1d212b",
+                bar: "#171a22",
+                bar_ink: "#e4e8f2",
+                bar_muted: "#98a2b8",
+                bar_elevated: "#262b38",
+                bar_border: "#464e62",
+                win_bg: "#252a36",
+                win_card: "#2e3442",
+                win_hover: "#384052",
+                win_border: "#101319",
+                win_inner_border: "#4e576d",
+                win_highlight: "#424a5e",
+                win_shadow: "rgba(8, 10, 14, 0.72)",
+                win_ink: "#e9edf6",
+                win_muted: "#a5aec2",
+                titlebar_from: "#323847",
+                titlebar_to: "#272c38",
+                titlebar_ink: "#e9edf6",
+                accent: "#7aa2f7",
+                accent_soft: "rgba(122, 162, 247, 0.18)",
+                accent_fg: "#111520",
+                star: "#f4d03f",
+                dot: "rgba(220, 228, 255, 0.08)",
+            }));
+            ("platinum".into(), css, vec!["light".into(), "dark".into()])
+        }
+        "amber-crt" => (
+            "amber-crt".into(),
+            retro_palette_block(&RetroPalette {
+                selector: ":root[data-layout=\"retro-window\"][data-skin=\"cupid-retro\"]",
+                desktop: "#140f08",
+                bar: "#0e0a05",
+                bar_ink: "#ffe4a3",
+                bar_muted: "#b88d42",
+                bar_elevated: "#261c0e",
+                bar_border: "#7a5410",
+                win_bg: "#1e160b",
+                win_card: "#261c0e",
+                win_hover: "#332512",
+                win_border: "#ffb000",
+                win_inner_border: "#7a5410",
+                win_highlight: "#3b2c15",
+                win_shadow: "rgba(0, 0, 0, 0.78)",
+                win_ink: "#ffe4a3",
+                win_muted: "#c79a48",
+                titlebar_from: "#ffb000",
+                titlebar_to: "#c98300",
+                titlebar_ink: "#140f08",
+                accent: "#ffb000",
+                accent_soft: "rgba(255, 176, 0, 0.18)",
+                accent_fg: "#140f08",
+                star: "#ffe4a3",
+                dot: "rgba(255, 176, 0, 0.1)",
+            }),
+            vec!["dark".into()],
+        ),
+        _ => {
+            let mut css = retro_palette_block(&RetroPalette {
+                selector: ":root[data-skin=\"cupid-retro\"][data-mode=\"dark\"]",
+                desktop: "#261221",
+                bar: "#210e1c",
+                bar_ink: "#fcecef",
+                bar_muted: "#d7afc0",
+                bar_elevated: "#381c30",
+                bar_border: "#6b3854",
+                win_bg: "#f6dde0",
+                win_card: "#fff3f4",
+                win_hover: "#ffffff",
+                win_border: "#542134",
+                win_inner_border: "#e3a2b1",
+                win_highlight: "#fff7f8",
+                win_shadow: "rgba(18, 6, 15, 0.72)",
+                win_ink: "#542134",
+                win_muted: "#84485c",
+                titlebar_from: "#fae2e5",
+                titlebar_to: "#f2ccd3",
+                titlebar_ink: "#542134",
+                accent: "#c9466b",
+                accent_soft: "rgba(201, 70, 107, 0.15)",
+                accent_fg: "#fff7f8",
+                star: "#f6dc78",
+                dot: "rgba(247, 217, 220, 0.11)",
+            });
+            css.push_str(&retro_palette_block(&RetroPalette {
+                selector: ":root[data-skin=\"cupid-retro\"][data-mode=\"light\"]",
+                desktop: "#f2cdd4",
+                bar: "#f8dfe4",
+                bar_ink: "#542134",
+                bar_muted: "#8a4e62",
+                bar_elevated: "#fff3f4",
+                bar_border: "#d996a7",
+                win_bg: "#fcebec",
+                win_card: "#fff7f8",
+                win_hover: "#ffffff",
+                win_border: "#542134",
+                win_inner_border: "#e3a2b1",
+                win_highlight: "#ffffff",
+                win_shadow: "rgba(84, 33, 52, 0.45)",
+                win_ink: "#542134",
+                win_muted: "#84485c",
+                titlebar_from: "#fce4e7",
+                titlebar_to: "#f2cbd3",
+                titlebar_ink: "#542134",
+                accent: "#c9466b",
+                accent_soft: "rgba(201, 70, 107, 0.14)",
+                accent_fg: "#fff7f8",
+                star: "#f6dc78",
+                dot: "rgba(168, 51, 85, 0.12)",
+            }));
+            ("cupid".into(), css, vec!["dark".into(), "light".into()])
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1348,6 +1701,76 @@ mod tests {
         assert_eq!(inspected.id, "test-skin");
         let rec = ingest_skin_zip(&z, &cache).expect("wrapped zip ingests cleanly");
         assert_eq!(rec.manifest.id, "test-skin");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_cupid_retro_schemes_and_modes() {
+        let summary = builtin_cupid_retro_summary();
+        assert_eq!(summary.id, "cupid-retro");
+        assert_eq!(summary.base_layout, "retro-window");
+        assert_eq!(summary.schemes.len(), 4);
+        assert_eq!(summary.parameters.len(), 2);
+
+        let (id, css, modes) = build_builtin_cupid_retro_css("cupid");
+        assert_eq!(id, "cupid");
+        assert_eq!(modes, vec!["dark", "light"]);
+        assert!(css.contains("#261221"));
+        assert!(css.contains("#f6dc78"));
+
+        let (id, css, modes) = build_builtin_cupid_retro_css("amber-crt");
+        assert_eq!(id, "amber-crt");
+        assert_eq!(modes, vec!["dark"]);
+        assert!(css.contains("#ffb000"));
+
+        let (fallback_id, _, _) = build_builtin_cupid_retro_css("nonexistent");
+        assert_eq!(fallback_id, "cupid");
+    }
+
+    #[test]
+    fn accepts_retro_window_base_layout_in_tdskin() {
+        let dir = temp_dir("retro_window_tdskin");
+        let cache = dir.join("cache");
+        let z = dir.join("retro.tdskin");
+        let manifest = serde_json::json!({
+            "id": "custom-retro",
+            "name": "Custom Retro",
+            "author": "tester",
+            "version": "1.0.0",
+            "api_version": 1,
+            "base_layout": "retro-window",
+            "schemes": [{
+                "id": "default",
+                "name": "Default",
+                "modes": ["dark"],
+                "dark": {
+                    "bg-canvas": "#1d2b24",
+                    "bg-surface": "#f3f7ef",
+                    "text-primary": "#21362b",
+                    "accent": "#4d8b5b"
+                }
+            }]
+        })
+        .to_string();
+        build_zip(&z, &[("manifest.json", manifest.as_bytes())]);
+        let rec = ingest_skin_zip(&z, &cache).expect("retro-window tdskin ingests cleanly");
+        assert_eq!(rec.manifest.base_layout, "retro-window");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn example_matcha_retro_skin_ingests_cleanly() {
+        let dir = temp_dir("example_matcha_retro");
+        let cache = dir.join("cache");
+        let example_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("skins")
+            .join("matcha-retro");
+        let rec = ingest_skin_folder(&example_dir, &cache).expect("matcha-retro ingests cleanly");
+        assert_eq!(rec.manifest.id, "matcha-retro");
+        assert_eq!(rec.manifest.base_layout, "retro-window");
         let _ = fs::remove_dir_all(&dir);
     }
 }

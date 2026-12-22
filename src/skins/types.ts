@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 
-export type SkinLayoutId = "clean" | "tui";
+export type SkinLayoutId = "clean" | "tui" | "retro-window";
 
 export type SkinKeymapHandler = (e: KeyboardEvent) => boolean;
 

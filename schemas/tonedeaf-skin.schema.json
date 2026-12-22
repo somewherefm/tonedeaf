@@ -35,7 +35,7 @@
     },
     "base_layout": {
       "type": "string",
-      "enum": ["clean", "tui"]
+      "enum": ["clean", "tui", "retro-window"]
     },
     "custom_css": {
       "type": "string",
