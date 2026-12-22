@@ -43,6 +43,8 @@ export function MarketplacePanel() {
     fetchCatalog,
     installSkin,
     removeInstalledSkin,
+    installPlugin,
+    removeInstalledPlugin,
     resolveGithubRepo,
     confirmGithubRepoInstall,
     cancelGithubRepoInstall,
@@ -56,8 +58,11 @@ export function MarketplacePanel() {
   const inspectLocalSkin = useSkinStore((s) => s.inspectLocalSkin);
 
   const plugins = usePluginStore((s) => s.plugins);
-  const setPluginEnabled = usePluginStore((s) => s.setPluginEnabled);
   const pluginLoading = usePluginStore((s) => s.loading);
+  const pendingPluginImport = usePluginStore((s) => s.pendingPluginImport);
+  const inspectLocalPlugin = usePluginStore((s) => s.inspectLocalPlugin);
+  const confirmImportPendingPlugin = usePluginStore((s) => s.confirmImportPendingPlugin);
+  const cancelPendingPluginImport = usePluginStore((s) => s.cancelPendingPluginImport);
 
   const [tab, setTab] = useState<MarketplaceTab>("skins");
   const [query, setQuery] = useState("");
@@ -106,8 +111,8 @@ export function MarketplacePanel() {
     [skins],
   );
 
-  const enabledPlugins = useMemo(
-    () => plugins.filter((p) => p.enabled),
+  const installedExternalPlugins = useMemo(
+    () => plugins.filter((p) => !p.builtin),
     [plugins],
   );
 
@@ -156,6 +161,18 @@ export function MarketplacePanel() {
           >
             <FolderOpen className="h-3.5 w-3.5" />
             Install Skin File…
+          </button>
+          <button
+            type="button"
+            onClick={() => void inspectLocalPlugin()}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--bg-surface-hover)]"
+            style={{
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            Install Plugin File…
           </button>
         </div>
       </div>
@@ -222,7 +239,10 @@ export function MarketplacePanel() {
             [
               { id: "skins", label: "Skins" },
               { id: "plugins", label: "Plugins" },
-              { id: "installed", label: `Installed (${customInstalledSkins.length})` },
+              {
+                id: "installed",
+                label: `Installed (${customInstalledSkins.length + installedExternalPlugins.length})`,
+              },
             ] as { id: MarketplaceTab; label: string }[]
           ).map((t) => {
             const active = tab === t.id;
@@ -432,93 +452,151 @@ export function MarketplacePanel() {
       {/* Plugins tab */}
       {tab === "plugins" && (
         <section className="space-y-3">
-          <div className="space-y-2.5">
-            {plugins.map((plugin) => (
-              <div
-                key={plugin.id}
-                className="flex items-center justify-between gap-4 rounded-xl border p-4"
-                style={{
-                  backgroundColor: "var(--bg-surface)",
-                  borderColor: "var(--border-subtle)",
-                }}
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold">{plugin.name}</span>
-                    <span
-                      className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                      style={{
-                        backgroundColor: "var(--bg-surface-hover)",
-                        color: "var(--text-secondary)",
-                      }}
-                    >
-                      Built-in · v{plugin.version}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
-                    {plugin.description}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={pluginLoading}
-                  onClick={() => void setPluginEnabled(plugin.id, !plugin.enabled)}
-                  className="shrink-0 cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
-                  style={{
-                    backgroundColor: plugin.enabled
-                      ? "var(--bg-surface-hover)"
-                      : "var(--accent)",
-                    color: plugin.enabled
-                      ? "var(--text-primary)"
-                      : "var(--accent-foreground)",
-                    border: plugin.enabled ? "1px solid var(--border-subtle)" : "none",
-                  }}
-                >
-                  {plugin.enabled ? "Disable" : "Enable"}
-                </button>
-              </div>
-            ))}
-          </div>
+          {loading && items.length === 0 ? (
+            <div
+              className="rounded-xl border p-6 text-center text-xs"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              Loading Marketplace catalog...
+            </div>
+          ) : pluginCatalogItems.length === 0 ? (
+            <div
+              className="rounded-xl border p-6 text-center text-xs"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              {normalizedQuery
+                ? "No plugins match your search."
+                : "No installable plugins available in the catalog yet. You can also import a local .tdplugin file above."}
+            </div>
+          ) : (
+            <div className="grid gap-3 md:grid-cols-2">
+              {pluginCatalogItems.map((item) => {
+                const { entry } = item;
+                const isInstalling = installingId === entry.id;
+                return (
+                  <div
+                    key={entry.id}
+                    className="flex flex-col justify-between gap-3 rounded-xl border p-4"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-semibold">{entry.name}</span>
+                        {entry.module && (
+                          <span
+                            className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase"
+                            style={{
+                              backgroundColor: "var(--bg-surface-hover)",
+                              color: "var(--text-secondary)",
+                            }}
+                          >
+                            {entry.module}
+                          </span>
+                        )}
+                        <span
+                          className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                          style={{
+                            backgroundColor:
+                              "color-mix(in srgb, var(--accent) 16%, transparent)",
+                            color: "var(--accent)",
+                          }}
+                          title="SHA-256 verified before extraction"
+                        >
+                          <ShieldCheck className="h-3 w-3" />
+                          Verified
+                        </span>
+                      </div>
+                      <p
+                        className="text-[11px]"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        by {entry.author} · v{entry.version} · {formatBytes(entry.size)}
+                      </p>
+                      <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                        {entry.description}
+                      </p>
+                      {!item.compatible && item.incompatibility_reason && (
+                        <p
+                          className="text-[11px]"
+                          style={{ color: "var(--status-warning)" }}
+                        >
+                          {item.incompatibility_reason}
+                        </p>
+                      )}
+                    </div>
 
-          {pluginCatalogItems.length > 0 && (
-            <div className="space-y-2">
-              <h4
-                className="text-xs font-semibold uppercase tracking-wider"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                Community Add-ons
-              </h4>
-              {pluginCatalogItems.map((item) => (
-                <div
-                  key={item.entry.id}
-                  className="rounded-xl border p-4"
-                  style={{
-                    backgroundColor: "var(--bg-surface)",
-                    borderColor: "var(--border-subtle)",
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold">{item.entry.name}</span>
-                    <span
-                      className="text-[11px]"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      v{item.entry.version} by {item.entry.author}
-                    </span>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {item.installed ? (
+                        <>
+                          {item.update_available && item.compatible && (
+                            <button
+                              type="button"
+                              disabled={isInstalling || pluginLoading}
+                              onClick={() => void installPlugin(entry)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                              style={{
+                                backgroundColor: "var(--accent)",
+                                color: "var(--accent-foreground)",
+                              }}
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              {isInstalling ? "Updating..." : "Update"}
+                            </button>
+                          )}
+                          <span
+                            className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium opacity-75"
+                            style={{
+                              borderColor: "var(--border-subtle)",
+                              color: "var(--text-primary)",
+                            }}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Installed
+                          </span>
+                          <button
+                            type="button"
+                            disabled={pluginLoading}
+                            onClick={() => void removeInstalledPlugin(entry.id)}
+                            aria-label={`Uninstall ${entry.name}`}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+                            style={{
+                              borderColor: "var(--border-subtle)",
+                              color: "var(--status-error)",
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!item.compatible || isInstalling || pluginLoading}
+                          onClick={() => void installPlugin(entry)}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                          style={{
+                            backgroundColor: "var(--accent)",
+                            color: "var(--accent-foreground)",
+                          }}
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          {isInstalling ? "Verifying & Installing..." : "Install"}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-                    {item.entry.description}
-                  </p>
-                  {item.incompatibility_reason && (
-                    <p
-                      className="mt-1.5 text-[11px]"
-                      style={{ color: "var(--status-warning)" }}
-                    >
-                      {item.incompatibility_reason}
-                    </p>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -623,37 +701,80 @@ export function MarketplacePanel() {
           </div>
 
           <div className="space-y-2">
-            <h4 className="text-sm font-semibold">Enabled Add-ons</h4>
-            {enabledPlugins.length === 0 ? (
+            <h4 className="text-sm font-semibold">Installed Plugins</h4>
+            {installedExternalPlugins.length === 0 ? (
               <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                No optional add-ons are currently enabled.
+                No optional plugins installed yet. Browse the Plugins tab or import a local
+                .tdplugin file.
               </p>
             ) : (
-              enabledPlugins.map((p) => (
-                <div
-                  key={p.id}
-                  className="flex items-center justify-between rounded-xl border p-3 text-xs"
-                  style={{
-                    backgroundColor: "var(--bg-surface)",
-                    borderColor: "var(--border-subtle)",
-                  }}
-                >
-                  <span className="font-medium">
-                    {p.name} <span style={{ color: "var(--text-secondary)" }}>v{p.version}</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void setPluginEnabled(p.id, false)}
-                    className="cursor-pointer rounded-lg border px-2.5 py-1 hover:bg-[var(--bg-surface-hover)]"
+              installedExternalPlugins.map((p) => {
+                const catalogMatch = catalogById.get(p.id);
+                const isUpdating = installingId === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
                     style={{
+                      backgroundColor: "var(--bg-surface)",
                       borderColor: "var(--border-subtle)",
-                      color: "var(--text-primary)",
                     }}
                   >
-                    Disable
-                  </button>
-                </div>
-              ))
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold">{p.name}</span>
+                        {p.module && (
+                          <span
+                            className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase"
+                            style={{
+                              backgroundColor: "var(--bg-surface-hover)",
+                              color: "var(--text-secondary)",
+                            }}
+                          >
+                            {p.module}
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className="mt-0.5 text-xs"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        v{p.version} by {p.author}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {catalogMatch?.update_available && catalogMatch.compatible && (
+                        <button
+                          type="button"
+                          disabled={isUpdating || pluginLoading}
+                          onClick={() => void installPlugin(catalogMatch.entry)}
+                          className="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                          style={{
+                            backgroundColor: "var(--accent)",
+                            color: "var(--accent-foreground)",
+                          }}
+                        >
+                          {isUpdating
+                            ? "Updating..."
+                            : `Update to v${catalogMatch.entry.version}`}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={pluginLoading}
+                        onClick={() => void removeInstalledPlugin(p.id)}
+                        className="cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--status-error)",
+                        }}
+                      >
+                        Uninstall
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
             )}
           </div>
         </section>
@@ -903,6 +1024,96 @@ export function MarketplacePanel() {
                 }}
               >
                 {confirmingRepo ? "Installing..." : "Install Skin"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* First-Install Warning Modal for Local .tdplugin Files */}
+      {pendingPluginImport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(0, 0, 0, 0.55)" }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="local-plugin-warning-title"
+            className="w-full max-w-md space-y-4 rounded-xl border p-5 shadow-xl"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle
+                className="mt-0.5 h-5 w-5 shrink-0"
+                style={{ color: "var(--status-warning)" }}
+              />
+              <div>
+                <h4 id="local-plugin-warning-title" className="text-sm font-bold">
+                  Install Local Plugin File?
+                </h4>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                  Local .tdplugin packages are not checked against the Marketplace catalog.
+                  Only install plugins from sources you trust.
+                </p>
+              </div>
+            </div>
+
+            <div
+              className="space-y-1.5 rounded-lg border p-3 text-xs"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="font-semibold">
+                {pendingPluginImport.inspection.name} (v{pendingPluginImport.inspection.version})
+              </div>
+              <div style={{ color: "var(--text-secondary)" }}>
+                Author: {pendingPluginImport.inspection.author}
+              </div>
+              <div style={{ color: "var(--text-secondary)" }}>
+                Module: {pendingPluginImport.inspection.module}
+              </div>
+              <div style={{ color: "var(--text-secondary)" }}>
+                {pendingPluginImport.inspection.description}
+              </div>
+              <div
+                className="pt-1 font-mono text-[10px] break-all"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                SHA-256: {pendingPluginImport.inspection.sha256}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={cancelPendingPluginImport}
+                disabled={pluginLoading}
+                className="cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+                style={{
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-primary)",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmImportPendingPlugin()}
+                disabled={pluginLoading}
+                className="cursor-pointer rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                style={{
+                  backgroundColor: "var(--accent)",
+                  color: "var(--accent-foreground)",
+                }}
+              >
+                {pluginLoading ? "Installing..." : "Install Plugin"}
               </button>
             </div>
           </div>

@@ -202,6 +202,7 @@ export function SettingsView() {
     networkSettings,
     networkLog,
     setPluginEnabled,
+    removePlugin,
     setOfflineMode,
     setPluginAllowlist,
     refreshNetworkLog,
@@ -1187,11 +1188,26 @@ export function SettingsView() {
 
           {activeCategory === "plugins" && (
             <>
-              <div>
-                <h3 className="text-xl font-bold tracking-tight">Add-ons</h3>
-                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-                  Optional features you can turn on or off. All optional add-ons start turned off.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-xl font-bold tracking-tight">Add-ons</h3>
+                  <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                    Toggle built-in integrations or manage plugins you have installed from the
+                    Marketplace.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveCategory("marketplace")}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)]"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <Store className="h-3.5 w-3.5" />
+                  Browse Marketplace
+                </button>
               </div>
 
               <section
@@ -1201,70 +1217,136 @@ export function SettingsView() {
                   borderColor: "var(--border-subtle)",
                 }}
               >
-                {plugins.map((plugin, idx) => (
-                  <div
-                    key={plugin.id}
-                    className={`flex items-start justify-between gap-4 ${
-                      idx > 0 ? "border-t pt-4" : ""
-                    }`}
-                    style={{ borderColor: "var(--border-subtle)" }}
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold">{plugin.name}</span>
-                        <span
-                          className="rounded border px-1.5 py-0.5 text-[10px]"
-                          style={{
-                            borderColor: "var(--border-subtle)",
-                            color: "var(--text-secondary)",
-                          }}
-                        >
-                          v{plugin.version}
-                        </span>
-                      </div>
-                      <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                        {plugin.description}
-                      </p>
-                      <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                        {formatAddonContributions(plugin)}
-                      </p>
-                      {plugin.id === "google-drive" && plugin.enabled && (
-                        <div className="flex flex-wrap items-center gap-2 pt-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setActiveSection("gdrive")}
-                            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                <h4 className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
+                  Built-in Integrations
+                </h4>
+                {plugins
+                  .filter((p) => p.builtin)
+                  .map((plugin, idx) => (
+                    <div
+                      key={plugin.id}
+                      className={`flex items-start justify-between gap-4 ${
+                        idx > 0 ? "border-t pt-4" : ""
+                      }`}
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold">{plugin.name}</span>
+                          <span
+                            className="rounded border px-1.5 py-0.5 text-[10px]"
                             style={{
-                              backgroundColor: "var(--accent)",
-                              color: "var(--accent-foreground)",
-                            }}
-                          >
-                            <Cloud className="h-3 w-3" />
-                            Open Google Drive
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setActiveCategory("library")}
-                            className="rounded-lg border px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-surface-hover)]"
-                            style={{
-                              backgroundColor: "var(--bg-canvas)",
                               borderColor: "var(--border-subtle)",
+                              color: "var(--text-secondary)",
                             }}
                           >
-                            Account &amp; Storage
-                          </button>
+                            v{plugin.version}
+                          </span>
                         </div>
-                      )}
+                        <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                          {plugin.description}
+                        </p>
+                        <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                          {formatAddonContributions(plugin)}
+                        </p>
+                        {plugin.id === "google-drive" && plugin.enabled && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setActiveSection("gdrive")}
+                              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                              style={{
+                                backgroundColor: "var(--accent)",
+                                color: "var(--accent-foreground)",
+                              }}
+                            >
+                              <Cloud className="h-3 w-3" />
+                              Open Google Drive
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setActiveCategory("library")}
+                              className="rounded-lg border px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-surface-hover)]"
+                              style={{
+                                backgroundColor: "var(--bg-canvas)",
+                                borderColor: "var(--border-subtle)",
+                              }}
+                            >
+                              Account &amp; Storage
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <ToggleSwitch
+                        checked={plugin.enabled}
+                        onChange={(v) => void setPluginEnabled(plugin.id, v)}
+                        ariaLabel={`Enable ${plugin.name}`}
+                      />
                     </div>
-                    <ToggleSwitch
-                      checked={plugin.enabled}
-                      onChange={(v) => void setPluginEnabled(plugin.id, v)}
-                      ariaLabel={`Enable ${plugin.name}`}
-                    />
-                  </div>
-                ))}
+                  ))}
               </section>
 
+              <section
+                className="space-y-4 rounded-xl border p-5"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <h4 className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
+                  Installed Plugins
+                </h4>
+                {plugins.filter((p) => !p.builtin).length === 0 ? (
+                  <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                    No optional plugins installed yet. Install Online Radio, CD Shelf &amp;
+                    Visualizer, or other add-ons from the Marketplace.
+                  </p>
+                ) : (
+                  plugins
+                    .filter((p) => !p.builtin)
+                    .map((plugin, idx) => (
+                      <div
+                        key={plugin.id}
+                        className={`flex items-start justify-between gap-4 ${
+                          idx > 0 ? "border-t pt-4" : ""
+                        }`}
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-semibold">{plugin.name}</span>
+                            <span
+                              className="rounded border px-1.5 py-0.5 text-[10px]"
+                              style={{
+                                borderColor: "var(--border-subtle)",
+                                color: "var(--text-secondary)",
+                              }}
+                            >
+                              v{plugin.version}
+                            </span>
+                          </div>
+                          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                            {plugin.description}
+                          </p>
+                          <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                            {formatAddonContributions(plugin)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void removePlugin(plugin.id)}
+                          className="shrink-0 cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-hover)]"
+                          style={{
+                            borderColor: "var(--border-subtle)",
+                            color: "var(--status-error)",
+                          }}
+                        >
+                          Uninstall
+                        </button>
+                      </div>
+                    ))
+                )}
+              </section>
             </>
           )}
 

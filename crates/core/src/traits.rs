@@ -176,6 +176,9 @@ pub trait AudioBackend: Send + Sync {
     fn set_exclusive_mode(&self, _enabled: bool) -> Result<(), CoreError> {
         Ok(())
     }
+    fn spectrum_bands(&self, band_count: usize) -> Vec<f32> {
+        vec![0.0; band_count]
+    }
     fn set_volume_curve_exponential(&self, _enabled: bool) -> Result<(), CoreError> {
         Ok(())
     }

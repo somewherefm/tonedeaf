@@ -1,4 +1,8 @@
 use crate::network::NetworkGovernor;
+use crate::plugins::{
+    ingest_plugin_zip, InstalledPluginRecord, KNOWN_PLUGIN_MODULES, MAX_PLUGIN_TOTAL_BYTES,
+    PLUGIN_API_VERSION,
+};
 use crate::skins::{
     ingest_skin_zip, inspect_skin_zip, CachedSkinRecord, LocalSkinInspection, MAX_SKIN_TOTAL_BYTES,
     SKIN_API_VERSION,
@@ -47,6 +51,8 @@ pub struct MarketplaceEntry {
     pub api_version: u32,
     #[serde(default)]
     pub base_layout: Option<String>,
+    #[serde(default)]
+    pub module: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -406,12 +412,38 @@ fn enrich_catalog_items(
             MarketplaceItemType::Plugin => {
                 let installed_version = installed_plugins.get(&entry.id).cloned();
                 let installed = installed_version.is_some();
-                let (compatible, incompatibility_reason) = if installed {
-                    (true, None)
+                let (compatible, incompatibility_reason) = if entry.api_version != PLUGIN_API_VERSION
+                {
+                    (
+                        false,
+                        Some(format!(
+                            "Requires plugin API v{} (this app supports v{PLUGIN_API_VERSION}).",
+                            entry.api_version
+                        )),
+                    )
+                } else if !version_satisfies_min(app_version, &entry.min_app_version) {
+                    (
+                        false,
+                        Some(format!(
+                            "Requires tonedeaf v{} or newer (installed: v{app_version}).",
+                            entry.min_app_version
+                        )),
+                    )
+                } else if let Some(ref module) = entry.module {
+                    if KNOWN_PLUGIN_MODULES.contains(&module.as_str()) {
+                        (true, None)
+                    } else {
+                        (
+                            false,
+                            Some(format!(
+                                "Plugin module '{module}' is not supported by this version."
+                            )),
+                        )
+                    }
                 } else {
                     (
                         false,
-                        Some("External add-on runtime is not supported in this version yet.".into()),
+                        Some("Plugin entry is missing its module identifier.".into()),
                     )
                 };
                 let update_available = installed_version
@@ -673,6 +705,105 @@ pub fn download_and_verify_marketplace_skin(
         let _ = fs::remove_file(&staged_file);
         return Err(CoreError::Storage(format!(
             "Marketplace entry id '{}' does not match skin manifest id '{}'.",
+            entry.id, record.manifest.id
+        )));
+    }
+
+    Ok((record, staged_file))
+}
+
+pub fn download_and_verify_marketplace_plugin(
+    governor: &NetworkGovernor,
+    entry: &MarketplaceEntry,
+    staging_dir: &Path,
+    app_version: &str,
+    allow_loopback: bool,
+) -> Result<(InstalledPluginRecord, PathBuf), CoreError> {
+    if entry.item_type != MarketplaceItemType::Plugin {
+        return Err(CoreError::Storage(
+            "Expected a plugin marketplace entry.".into(),
+        ));
+    }
+    if !is_valid_entry_id(&entry.id) {
+        return Err(CoreError::Storage(format!(
+            "Invalid marketplace plugin id '{}'.",
+            entry.id
+        )));
+    }
+    if entry.api_version != PLUGIN_API_VERSION {
+        return Err(CoreError::Storage(format!(
+            "Plugin '{}' requires plugin API v{} (this app supports v{PLUGIN_API_VERSION}).",
+            entry.name, entry.api_version
+        )));
+    }
+    if !version_satisfies_min(app_version, &entry.min_app_version) {
+        return Err(CoreError::Storage(format!(
+            "Plugin '{}' requires tonedeaf v{} or newer (installed: v{app_version}).",
+            entry.name, entry.min_app_version
+        )));
+    }
+    if let Some(ref module) = entry.module {
+        if !KNOWN_PLUGIN_MODULES.contains(&module.as_str()) {
+            return Err(CoreError::Storage(format!(
+                "Plugin '{}' uses unsupported module '{module}'.",
+                entry.name
+            )));
+        }
+    }
+    validate_https_url(&entry.download_url, allow_loopback)?;
+    let expected_sha = validate_sha256_hex(&entry.sha256)?;
+    if entry.size == 0 || entry.size > MAX_PLUGIN_TOTAL_BYTES as u64 {
+        return Err(CoreError::Storage(format!(
+            "Plugin '{}' exceeds maximum allowed package size.",
+            entry.name
+        )));
+    }
+
+    let host = governor.authorize_url(None, &entry.download_url, "marketplace download")?;
+    let client = build_http_client(app_version, DOWNLOAD_TIMEOUT)?;
+    let resp = client.get(&entry.download_url).send().map_err(|e| {
+        CoreError::Storage(format!("Failed downloading plugin '{}': {e}", entry.name))
+    })?;
+    let status = resp.status();
+    if !status.is_success() {
+        governor.record_transfer(&host, "marketplace download", 0);
+        return Err(CoreError::Storage(format!(
+            "Download returned HTTP {status} for plugin '{}'.",
+            entry.name
+        )));
+    }
+
+    let bytes = read_bounded(resp, MAX_PLUGIN_TOTAL_BYTES)?;
+    governor.record_transfer(&host, "marketplace download", bytes.len() as u64);
+
+    // Authoritative SHA-256 verification BEFORE touching disk or extracting.
+    let actual_sha = sha256_hex(&bytes);
+    if actual_sha != expected_sha {
+        return Err(CoreError::Storage(format!(
+            "SHA-256 verification failed for '{}'. Expected {expected_sha}, got {actual_sha}. Download rejected before extraction.",
+            entry.name
+        )));
+    }
+
+    fs::create_dir_all(staging_dir)
+        .map_err(|e| CoreError::Storage(format!("Failed creating marketplace staging dir: {e}")))?;
+    let hash16 = &actual_sha[..16];
+    let staged_file = staging_dir.join(format!("{}-{hash16}.tdplugin", entry.id));
+    fs::write(&staged_file, &bytes)
+        .map_err(|e| CoreError::Storage(format!("Failed staging verified plugin archive: {e}")))?;
+
+    let record = match ingest_plugin_zip(&staged_file) {
+        Ok(rec) => rec,
+        Err(e) => {
+            let _ = fs::remove_file(&staged_file);
+            return Err(e);
+        }
+    };
+
+    if record.manifest.id != entry.id {
+        let _ = fs::remove_file(&staged_file);
+        return Err(CoreError::Storage(format!(
+            "Marketplace entry id '{}' does not match plugin manifest id '{}'.",
             entry.id, record.manifest.id
         )));
     }
@@ -1054,6 +1185,7 @@ mod tests {
             min_app_version: "1.2.0".into(),
             api_version: 1,
             base_layout: Some("tui".into()),
+            module: None,
             tags: vec![],
             repo_url: None,
         };
@@ -1103,6 +1235,7 @@ mod tests {
             min_app_version: "1.2.0".into(),
             api_version: 1,
             base_layout: Some("tui".into()),
+            module: None,
             tags: vec![],
             repo_url: None,
         };
@@ -1151,6 +1284,7 @@ mod tests {
             min_app_version: "1.2.0".into(),
             api_version: 1,
             base_layout: None,
+            module: None,
             tags: vec![],
             repo_url: None,
         };
@@ -1274,6 +1408,68 @@ mod tests {
         assert_eq!(resolved.inspection.id, "gh-skin");
         assert!(Path::new(&resolved.staged_path).exists());
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn install_valid_marketplace_plugin_and_reject_sha_mismatch() {
+        let tmp = temp_dir("plugin_install");
+        let staging = tmp.join("staging");
+        let gov = NetworkGovernor::new(false, HashMap::new());
+        let plugin_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("plugins")
+            .join("cd-experience.tdplugin");
+        let plugin_bytes = fs::read(&plugin_path).unwrap();
+        let good_sha = sha256_hex(&plugin_bytes);
+
+        let (base, _seen, handle) = spawn_mock_server(vec![
+            MockResponse {
+                status: "200 OK",
+                headers: vec![("Content-Type", "application/octet-stream".into())],
+                body: plugin_bytes.clone(),
+            },
+            MockResponse {
+                status: "200 OK",
+                headers: vec![("Content-Type", "application/octet-stream".into())],
+                body: plugin_bytes.clone(),
+            },
+        ]);
+
+        let good_entry = MarketplaceEntry {
+            id: "cd-experience".into(),
+            name: "CD Shelf & Visualizer".into(),
+            author: "tonedeaf".into(),
+            version: "1.0.0".into(),
+            description: "CD experience plugin".into(),
+            item_type: MarketplaceItemType::Plugin,
+            download_url: format!("{base}/cd-experience.tdplugin"),
+            sha256: good_sha,
+            size: plugin_bytes.len() as u64,
+            min_app_version: "1.4.0".into(),
+            api_version: 1,
+            base_layout: None,
+            module: Some("cd-experience".into()),
+            tags: vec![],
+            repo_url: None,
+        };
+
+        let (rec, staged) =
+            download_and_verify_marketplace_plugin(&gov, &good_entry, &staging, "1.4.0", true)
+                .expect("valid plugin installs cleanly");
+        assert_eq!(rec.manifest.id, "cd-experience");
+        assert_eq!(rec.manifest.module, "cd-experience");
+        assert!(staged.exists());
+
+        let mut bad_entry = good_entry;
+        bad_entry.sha256 = "0".repeat(64);
+        let err = download_and_verify_marketplace_plugin(&gov, &bad_entry, &staging, "1.4.0", true)
+            .expect_err("bad sha256 must fail");
+        assert!(err.to_string().contains("SHA-256 verification failed"));
+
+        handle.join().unwrap();
         let _ = fs::remove_dir_all(&tmp);
     }
 }

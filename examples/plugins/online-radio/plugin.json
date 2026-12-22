@@ -1,0 +1,39 @@
+{
+  "id": "online-radio",
+  "name": "Online Radio",
+  "author": "tonedeaf",
+  "version": "1.3.0",
+  "description": "Browse and stream live internet radio stations via Radio-Browser.info with live ICY metadata, favourites, and isolated history.",
+  "api_version": 1,
+  "module": "online-radio",
+  "default_allowed_hosts": [
+    "all.api.radio-browser.info",
+    "*.api.radio-browser.info",
+    "*"
+  ],
+  "contributions": {
+    "sidebar_items": [
+      {
+        "id": "radio-nav",
+        "label": "Radio",
+        "icon": "radio",
+        "section": "radio",
+        "shortcut_hint": "7"
+      }
+    ],
+    "views": [
+      {
+        "id": "radio",
+        "title": "Online Radio"
+      }
+    ],
+    "settings_sections": [],
+    "context_menu_actions": [],
+    "now_playing_badges": [
+      {
+        "id": "radio-live-badge",
+        "label": "LIVE"
+      }
+    ]
+  }
+}

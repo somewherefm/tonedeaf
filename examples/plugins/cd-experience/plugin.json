@@ -1,0 +1,17 @@
+{
+  "id": "cd-experience",
+  "name": "CD Shelf & Visualizer",
+  "author": "tonedeaf",
+  "version": "1.0.0",
+  "description": "Adds a wooden spine-out CD Shelf view in Albums, a clickable spinning CD with flip-to-data-side, and a live album-colored audio visualizer in Fullscreen Now Playing.",
+  "api_version": 1,
+  "module": "cd-experience",
+  "default_allowed_hosts": [],
+  "contributions": {
+    "sidebar_items": [],
+    "views": [],
+    "settings_sections": [],
+    "context_menu_actions": [],
+    "now_playing_badges": []
+  }
+}

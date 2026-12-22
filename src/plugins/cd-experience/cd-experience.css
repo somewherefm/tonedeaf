@@ -1,0 +1,436 @@
+/* ==========================================================================
+   CD Shelf & Spinning CD / Visualizer Plugin (.tdplugin: cd-experience)
+   Scoped strictly under .cd-* classes.
+   ========================================================================== */
+
+.cd-shelf-root {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.cd-az-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.65rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+}
+
+.cd-az-btn {
+  min-width: 1.55rem;
+  height: 1.5rem;
+  padding: 0 0.25rem;
+  border-radius: 0.35rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1;
+  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.cd-az-btn:enabled {
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.cd-az-btn:enabled:hover {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cd-az-btn:disabled {
+  color: var(--text-secondary);
+  opacity: 0.32;
+  cursor: default;
+}
+
+/* ---------- Wooden Shelf Row ---------- */
+.cd-shelf-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.cd-shelf-cases {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  padding: 1.1rem 1.25rem 0 1.25rem;
+  min-height: 196px;
+}
+
+.cd-shelf-plank {
+  position: relative;
+  height: 18px;
+  border-radius: 2px 2px 4px 4px;
+  background: linear-gradient(
+    to bottom,
+    #8c5a32 0%,
+    #704422 28%,
+    #522f15 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 224, 186, 0.28),
+    inset 0 -2px 4px rgba(0, 0, 0, 0.35),
+    0 12px 20px rgba(0, 0, 0, 0.36);
+}
+
+.cd-shelf-plank::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(255, 210, 170, 0.04) 0px,
+    rgba(255, 210, 170, 0.04) 2px,
+    rgba(0, 0, 0, 0.04) 2px,
+    rgba(0, 0, 0, 0.04) 5px
+  );
+  pointer-events: none;
+}
+
+/* ---------- A–Z Tab Divider ---------- */
+.cd-divider {
+  position: relative;
+  flex: 0 0 20px;
+  height: 178px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  margin: 0 4px;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 72%, #000) 100%);
+  color: var(--accent-foreground);
+  box-shadow: 1px 0 3px rgba(0, 0, 0, 0.28);
+  padding-top: 8px;
+  user-select: none;
+}
+
+.cd-divider-letter {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+/* ---------- Individual CD Spine ---------- */
+.cd-spine {
+  position: relative;
+  flex: 0 0 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: 2px 2px 0 0;
+  overflow: hidden;
+  cursor: pointer;
+  padding: 6px 2px 8px 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.24);
+  border-right: 1px solid rgba(0, 0, 0, 0.35);
+  box-shadow:
+    inset -2px 0 4px rgba(0, 0, 0, 0.25),
+    1px 0 3px rgba(0, 0, 0, 0.24);
+  transform-origin: bottom center;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
+}
+
+/* Clear polycarbonate spine hinge on left edge */
+.cd-spine::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.45) 0px,
+    rgba(255, 255, 255, 0.45) 2px,
+    rgba(255, 255, 255, 0.14) 2px,
+    rgba(255, 255, 255, 0.14) 4px
+  );
+  border-right: 1px solid rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+}
+
+.cd-spine:hover,
+.cd-spine:focus-visible {
+  transform: translateY(-10px) scale(1.03);
+  z-index: 10;
+  box-shadow:
+    inset -2px 0 4px rgba(0, 0, 0, 0.2),
+    0 12px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* Unplayed cellophane shrink-wrap sheen */
+.cd-spine[data-unplayed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    118deg,
+    transparent 18%,
+    rgba(255, 255, 255, 0.28) 34%,
+    rgba(255, 255, 255, 0.08) 42%,
+    transparent 58%,
+    rgba(255, 255, 255, 0.2) 82%,
+    transparent 96%
+  );
+  pointer-events: none;
+}
+
+.cd-spine-text {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  max-height: 122px;
+  overflow: hidden;
+  font-size: 0.64rem;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cd-spine-title {
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-height: 92px;
+}
+
+.cd-spine-artist {
+  font-size: 0.56rem;
+  opacity: 0.78;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-height: 62px;
+}
+
+.cd-spine-year {
+  font-size: 0.5rem;
+  font-weight: 600;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Jewel-Case Inspection Modal ---------- */
+.cd-jewel-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.75rem 1.75rem 0.75rem 0.75rem;
+}
+
+.cd-jewel-disc-peek {
+  position: absolute;
+  right: 0;
+  width: 176px;
+  height: 176px;
+  border-radius: 9999px;
+  background:
+    radial-gradient(circle at center, #111 0%, #111 11%, rgba(255, 255, 255, 0.7) 12%, rgba(210, 220, 235, 0.55) 18%, transparent 19%),
+    conic-gradient(
+      from 20deg,
+      #d7f3ff,
+      #f7d9ff,
+      #fff5d6,
+      #d9ffe7,
+      #d7f3ff,
+      #e6d9ff,
+      #d7f3ff
+    );
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.42);
+  transform: translateX(12%);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cd-jewel-wrap:hover .cd-jewel-disc-peek {
+  transform: translateX(22%) rotate(18deg);
+}
+
+.cd-jewel-case {
+  position: relative;
+  z-index: 2;
+  width: 210px;
+  height: 210px;
+  display: flex;
+  border-radius: 6px;
+  overflow: hidden;
+  background-color: #16181d;
+  border: 2px solid rgba(255, 255, 255, 0.36);
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.35),
+    0 20px 44px rgba(0, 0, 0, 0.5);
+}
+
+.cd-jewel-hinge {
+  flex: 0 0 18px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.25) 0%,
+    rgba(20, 24, 30, 0.55) 28%,
+    rgba(255, 255, 255, 0.16) 55%,
+    rgba(0, 0, 0, 0.5) 100%
+  );
+  border-right: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+.cd-jewel-cover {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+}
+
+.cd-jewel-glare {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    130deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(255, 255, 255, 0.06) 36%,
+    transparent 52%,
+    rgba(255, 255, 255, 0.12) 86%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+/* ---------- Now Playing 3D Spinning CD ---------- */
+.cd-stage-perspective {
+  perspective: 1100px;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cd-flipper {
+  position: relative;
+  width: 92%;
+  height: 92%;
+  transform-style: preserve-3d;
+  transition: transform 680ms cubic-bezier(0.22, 1, 0.36, 1);
+  cursor: pointer;
+}
+
+.cd-flipper[data-flipped="true"] {
+  transform: rotateY(180deg);
+}
+
+.cd-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  overflow: hidden;
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.58),
+    inset 0 0 0 2px rgba(255, 255, 255, 0.18);
+}
+
+.cd-face-back {
+  transform: rotateY(180deg);
+}
+
+@keyframes cd-disc-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cd-spin-layer {
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  overflow: hidden;
+  animation: cd-disc-spin 9s linear infinite;
+  animation-play-state: paused;
+}
+
+.cd-spin-layer[data-playing="true"] {
+  animation-play-state: running;
+}
+
+.cd-center-hub {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 24%;
+  height: 24%;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle at center,
+    rgba(10, 14, 22, 0.96) 0%,
+    rgba(10, 14, 22, 0.96) 36%,
+    rgba(220, 228, 240, 0.58) 38%,
+    rgba(255, 255, 255, 0.25) 68%,
+    rgba(20, 24, 34, 0.55) 70%,
+    rgba(235, 240, 248, 0.4) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: inset 0 0 8px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.cd-data-surface {
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  background:
+    radial-gradient(circle at center, rgba(16, 20, 30, 0.1) 0%, rgba(16, 20, 30, 0.1) 20%, rgba(255, 255, 255, 0.08) 21%, transparent 25%),
+    conic-gradient(
+      from 0deg,
+      #b9e8ff,
+      #e6c6ff,
+      #fff0c2,
+      #c2f7d8,
+      #b9e8ff,
+      #ffd1dc,
+      #dcd4ff,
+      #b9e8ff
+    );
+  box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.32);
+}
+
+.cd-visualizer-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 0.75rem;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: radial-gradient(
+    circle at 50% 45%,
+    rgba(255, 255, 255, 0.06),
+    rgba(0, 0, 0, 0.38)
+  );
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cd-spin-layer {
+    animation: none;
+  }
+  .cd-flipper {
+    transition-duration: 120ms;
+  }
+  .cd-spine {
+    transition-duration: 120ms;
+  }
+}
