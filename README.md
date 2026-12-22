@@ -4,8 +4,8 @@
   <p>A fast, local-first lossless music player for Windows built with Rust and Tauri 2.</p>
 
   <p>
-    <a href="https://github.com/somewherefm/tonedeaf/releases/tag/v1.3">
-      <img src="https://img.shields.io/badge/release-v1.3-e11d48?style=flat-square" alt="Release v1.3" />
+    <a href="https://github.com/somewherefm/tonedeaf/releases/tag/v1.4.0">
+      <img src="https://img.shields.io/badge/release-v1.4.0-e11d48?style=flat-square" alt="Release v1.4.0" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square" alt="License: MIT" />
@@ -51,6 +51,7 @@
 - **Plugins Engine & Network Controls:** Plain-data plugin contributions (`Settings → Plugins`, all optional plugins default OFF), master **Offline Mode** (`Settings → Network`), per-plugin host allowlists, and a privacy-safe **Network Activity Log** (host, purpose, bytes — never full URLs/tokens).
 - **Online Radio (`Radio-Browser.info`):** Opt-in live Icecast/Shoutcast streaming through Symphonia with ICY `StreamTitle` metadata, isolated `radio_favourites` & `radio_history`, and seamless `"Resume <album/track> at <time>"` handoff.
 - **Personal Google Drive Cloud Library:** Opt-in read-only OAuth 2.0 PKCE connection to your own Google Drive (with tokens stored in Windows Credential Manager), header-only `Range` tag scanning, local-over-cloud deduplication, 64 KB range-cached FLAC streaming with gapless pre-warming, rolling LRU cache, and **Keep Offline** track/album pinning.
+- **Free Community Marketplace (`somewherefm/tonedeaf-marketplace`):** Lazy-loaded `Settings → Marketplace` catalog with ETag conditional caching, offline stale fallback, SHA-256 verification before extraction, GitHub repository release lookup with First-Install Warning, and local `.tdskin` import.
 - **Native Windows Hooks:** System Media Transport Controls (SMTC), taskbar thumbnail transport buttons & live `Artist – Title` preview, hardware media keys, and single-instance `"Open With"` file associations.
 
 ## Keyboard Shortcuts
@@ -105,14 +106,14 @@ cargo test --workspace
 ```
 
 ### Prebuilt Windows Releases
-Download `tonedeaf_1.3.0_x64-setup.exe` (installer) or `tonedeaf_1.3.0_x64-portable.exe` from the [GitHub Releases](https://github.com/somewherefm/tonedeaf/releases) page.
+Download `tonedeaf_1.4.0_x64-setup.exe` (installer) from the [GitHub Releases](https://github.com/somewherefm/tonedeaf/releases) page.
 
 > **Note:** Prebuilt `.exe` binaries are currently **unsigned**, so Windows SmartScreen may show a warning on first launch (*More info → Run anyway*).
 
 ## Roadmap
 - **v1.2 (Shipped):** Skin Engine (`.tdskin` + hardened CSSOM sanitizer) & Spotify TUI structural skin
 - **v1.3 (Shipped):** Plugins Engine, Network/Offline controls & Online Radio (`Radio-Browser.info`)
-- **v1.4 (In Progress):** Personal Google Drive Cloud Library + Free Community Marketplace (`somewherefm/tonedeaf-marketplace`)
+- **v1.4 (Shipped):** Personal Google Drive Cloud Library, plain-language Settings UX redesign, & Free Community Marketplace (`somewherefm/tonedeaf-marketplace`)
 - **v2.0:** Android companion powered by `crates/core` + Media3
 
 ## License

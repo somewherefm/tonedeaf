@@ -46,6 +46,11 @@ use tonedeaf_core::library::{
     ScanSummary,
 };
 use tonedeaf_core::lyrics::{parse_lrc, resolve_local_lyrics, save_cached_lyrics, LyricsResult};
+use tonedeaf_core::marketplace::{
+    download_and_verify_marketplace_skin, fetch_marketplace_catalog, resolve_github_repo_skin,
+    validate_https_url, GithubRepoResolution, MarketplaceCatalogResponse, MarketplaceEntry,
+    DEFAULT_MARKETPLACE_INDEX_URL,
+};
 use tonedeaf_core::metadata_edit::{
     apply_album_metadata_with_deferral, apply_track_metadata_db_only,
     update_album_metadata_and_sync, update_track_metadata_and_sync,
@@ -94,6 +99,7 @@ pub struct AppState {
     pub lyrics_dir: PathBuf,
     pub skins_dir: PathBuf,
     pub skins_cache_dir: PathBuf,
+    pub marketplace_cache_dir: PathBuf,
     pub skins_registry: Arc<Mutex<Vec<CachedSkinRecord>>>,
     pub scanning: Arc<AtomicBool>,
     pub analyzing_loudness: Arc<AtomicBool>,
@@ -1417,6 +1423,184 @@ fn cmd_open_skins_folder(state: State<'_, AppState>) -> Result<(), String> {
         let _ = &state.skins_dir;
     }
     Ok(())
+}
+
+fn finalize_staged_skin_install(
+    skins_dir: &Path,
+    skins_registry: &Arc<Mutex<Vec<CachedSkinRecord>>>,
+    staged_file: &Path,
+    record: CachedSkinRecord,
+) -> Result<SkinSummary, String> {
+    std::fs::create_dir_all(skins_dir).map_err(|e| e.to_string())?;
+    let conflicting_folder = skins_dir.join(&record.manifest.id);
+    if conflicting_folder.is_dir() {
+        let _ = std::fs::remove_dir_all(&conflicting_folder);
+    }
+    let dest_zip = skins_dir.join(format!("{}.tdskin", record.manifest.id));
+    std::fs::copy(staged_file, &dest_zip).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(staged_file);
+
+    let summary = summary_from_record(&record);
+    let mut reg = skins_registry.lock().map_err(|e| e.to_string())?;
+    reg.retain(|r| r.manifest.id != record.manifest.id);
+    reg.push(record);
+    Ok(summary)
+}
+
+fn marketplace_staging_dir(marketplace_cache_dir: &Path) -> PathBuf {
+    marketplace_cache_dir.join("staging")
+}
+
+#[tauri::command]
+async fn cmd_marketplace_fetch_catalog(
+    state: State<'_, AppState>,
+    force_refresh: bool,
+) -> Result<MarketplaceCatalogResponse, String> {
+    let index_url = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let raw = read_str_setting(&conn, "marketplace_index_url", "");
+        if raw.trim().is_empty() {
+            DEFAULT_MARKETPLACE_INDEX_URL.to_string()
+        } else {
+            raw.trim().to_string()
+        }
+    };
+
+    let mut installed_skins = HashMap::new();
+    let clean = builtin_clean_skin_summary();
+    installed_skins.insert(clean.id, clean.version);
+    let tui = builtin_spotify_tui_summary();
+    installed_skins.insert(tui.id, tui.version);
+    {
+        let reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
+        for rec in reg.iter() {
+            installed_skins.insert(rec.manifest.id.clone(), rec.manifest.version.clone());
+        }
+    }
+
+    let mut installed_plugins = HashMap::new();
+    for p in builtin_plugins(&HashMap::new()) {
+        installed_plugins.insert(p.id, p.version);
+    }
+
+    let cache_dir = state.marketplace_cache_dir.clone();
+    let gov = state.network_governor.clone();
+    let app_version = env!("CARGO_PKG_VERSION").to_string();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        fetch_marketplace_catalog(
+            &gov,
+            &cache_dir,
+            &index_url,
+            &app_version,
+            &installed_skins,
+            &installed_plugins,
+            force_refresh,
+            false,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Marketplace task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn cmd_marketplace_install_skin(
+    state: State<'_, AppState>,
+    entry: MarketplaceEntry,
+) -> Result<SkinSummary, String> {
+    let gov = state.network_governor.clone();
+    let staging_dir = marketplace_staging_dir(&state.marketplace_cache_dir);
+    let skins_cache_dir = state.skins_cache_dir.clone();
+    let skins_dir = state.skins_dir.clone();
+    let skins_registry = Arc::clone(&state.skins_registry);
+    let app_version = env!("CARGO_PKG_VERSION").to_string();
+
+    let (record, staged_file) = tauri::async_runtime::spawn_blocking(move || {
+        download_and_verify_marketplace_skin(
+            &gov,
+            &entry,
+            &staging_dir,
+            &skins_cache_dir,
+            &app_version,
+            false,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Marketplace install failed: {e}"))??;
+
+    finalize_staged_skin_install(&skins_dir, &skins_registry, &staged_file, record)
+}
+
+#[tauri::command]
+async fn cmd_marketplace_resolve_github_repo(
+    state: State<'_, AppState>,
+    repo_url: String,
+) -> Result<GithubRepoResolution, String> {
+    let gov = state.network_governor.clone();
+    let staging_dir = marketplace_staging_dir(&state.marketplace_cache_dir);
+    let app_version = env!("CARGO_PKG_VERSION").to_string();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        resolve_github_repo_skin(&gov, &repo_url, &staging_dir, &app_version, None, false)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("GitHub lookup failed: {e}"))?
+}
+
+fn validate_staged_path_in_dir(staging_dir: &Path, raw_path: &str) -> Result<PathBuf, String> {
+    let canonical_staging = std::fs::canonicalize(staging_dir)
+        .map_err(|e| format!("Marketplace staging folder unavailable: {e}"))?;
+    let canonical_target = std::fs::canonicalize(Path::new(raw_path))
+        .map_err(|e| format!("Staged skin file not found: {e}"))?;
+    if !canonical_target.starts_with(&canonical_staging) || !canonical_target.is_file() {
+        return Err("Refusing to access file outside marketplace staging folder.".to_string());
+    }
+    Ok(canonical_target)
+}
+
+#[tauri::command]
+fn cmd_marketplace_confirm_staged_skin(
+    state: State<'_, AppState>,
+    staged_path: String,
+) -> Result<SkinSummary, String> {
+    let staging_dir = marketplace_staging_dir(&state.marketplace_cache_dir);
+    let canonical_file = validate_staged_path_in_dir(&staging_dir, &staged_path)?;
+    let record = ingest_skin_zip(&canonical_file, &state.skins_cache_dir)
+        .map_err(|e| e.to_string())?;
+    finalize_staged_skin_install(&state.skins_dir, &state.skins_registry, &canonical_file, record)
+}
+
+#[tauri::command]
+fn cmd_marketplace_discard_staged_skin(
+    state: State<'_, AppState>,
+    staged_path: String,
+) -> Result<(), String> {
+    let staging_dir = marketplace_staging_dir(&state.marketplace_cache_dir);
+    if !staging_dir.exists() {
+        return Ok(());
+    }
+    let canonical_file = validate_staged_path_in_dir(&staging_dir, &staged_path)?;
+    let _ = std::fs::remove_file(canonical_file);
+    Ok(())
+}
+
+#[tauri::command]
+fn cmd_marketplace_set_index_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<String, String> {
+    let trimmed = url.trim();
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    if trimmed.is_empty() {
+        write_str_setting(&conn, "marketplace_index_url", "")?;
+        return Ok(DEFAULT_MARKETPLACE_INDEX_URL.to_string());
+    }
+    validate_https_url(trimmed, false).map_err(|e| e.to_string())?;
+    write_str_setting(&conn, "marketplace_index_url", trimmed)?;
+    Ok(trimmed.to_string())
 }
 
 #[tauri::command]
@@ -4840,11 +5024,13 @@ pub fn run() {
             let lyrics_dir = data_dir.join("lyrics");
             let skins_dir = data_dir.join("skins");
             let skins_cache_dir = data_dir.join("skins-cache");
+            let marketplace_cache_dir = data_dir.join("marketplace-cache");
             let cloud_cache_dir = data_dir.join("cloud_cache");
             std::fs::create_dir_all(&cover_dir)?;
             std::fs::create_dir_all(&lyrics_dir)?;
             std::fs::create_dir_all(&skins_dir)?;
             std::fs::create_dir_all(&skins_cache_dir)?;
+            std::fs::create_dir_all(&marketplace_cache_dir)?;
             std::fs::create_dir_all(&cloud_cache_dir)?;
             let conn = open_database(&db_path).map_err(|e| e.to_string())?;
 
@@ -4992,6 +5178,7 @@ pub fn run() {
                 lyrics_dir: lyrics_dir.clone(),
                 skins_dir: skins_dir.clone(),
                 skins_cache_dir: skins_cache_dir.clone(),
+                marketplace_cache_dir: marketplace_cache_dir.clone(),
                 skins_registry: skins_registry.clone(),
                 scanning: Arc::new(AtomicBool::new(false)),
                 analyzing_loudness: Arc::new(AtomicBool::new(false)),
@@ -5615,6 +5802,12 @@ pub fn run() {
             cmd_gdrive_pin_track,
             cmd_gdrive_pin_album,
             cmd_gdrive_clear_cache,
+            cmd_marketplace_fetch_catalog,
+            cmd_marketplace_install_skin,
+            cmd_marketplace_resolve_github_repo,
+            cmd_marketplace_confirm_staged_skin,
+            cmd_marketplace_discard_staged_skin,
+            cmd_marketplace_set_index_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

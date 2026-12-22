@@ -4,6 +4,7 @@ pub mod gdrive;
 pub mod gdrive_auth;
 pub mod library;
 pub mod lyrics;
+pub mod marketplace;
 pub mod metadata_edit;
 pub mod network;
 pub mod playback;

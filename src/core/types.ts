@@ -512,3 +512,51 @@ export interface RadioStatePayload {
   reconnect_attempt: number;
   resume_snapshot: LocalResumeSnapshot | null;
 }
+
+export type MarketplaceItemType = "skin" | "plugin" | "snippet";
+
+export interface MarketplaceEntry {
+  id: string;
+  name: string;
+  author: string;
+  version: string;
+  description: string;
+  type: MarketplaceItemType;
+  download_url: string;
+  sha256: string;
+  size: number;
+  min_app_version: string;
+  api_version: number;
+  base_layout?: string | null;
+  tags: string[];
+  repo_url?: string | null;
+}
+
+export interface MarketplaceCatalogItem {
+  entry: MarketplaceEntry;
+  compatible: boolean;
+  incompatibility_reason?: string | null;
+  installed: boolean;
+  installed_version?: string | null;
+  update_available: boolean;
+}
+
+export interface MarketplaceCatalogResponse {
+  items: MarketplaceCatalogItem[];
+  last_updated_unix?: number | null;
+  from_cache: boolean;
+  stale_warning?: string | null;
+  etag?: string | null;
+  index_url: string;
+}
+
+export interface GithubRepoResolution {
+  repo_full_name: string;
+  release_tag: string;
+  asset_name: string;
+  download_url: string;
+  size: number;
+  sha256: string;
+  inspection: LocalSkinInspection;
+  staged_path: string;
+}
