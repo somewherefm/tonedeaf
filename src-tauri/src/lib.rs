@@ -13,7 +13,8 @@ use tonedeaf_audio_rust::{
     RustAudioEngine,
 };
 use tonedeaf_core::autoeq::{
-    builtin_autoeq_presets, default_parametric_bands, parse_autoeq_text, AutoEqPresetDescriptor,
+    builtin_autoeq_presets, default_parametric_bands, fetch_autoeq_profile, parse_autoeq_text,
+    sync_and_search_autoeq_index, AutoEqIndexEntry, AutoEqPresetDescriptor, AutoEqSearchResponse,
     ParsedAutoEqProfile,
 };
 use tonedeaf_core::db::{
@@ -105,6 +106,7 @@ pub struct AppState {
     pub skins_dir: PathBuf,
     pub skins_cache_dir: PathBuf,
     pub marketplace_cache_dir: PathBuf,
+    pub autoeq_cache_dir: PathBuf,
     pub skins_registry: Arc<Mutex<Vec<CachedSkinRecord>>>,
     pub scanning: Arc<AtomicBool>,
     pub analyzing_loudness: Arc<AtomicBool>,
@@ -253,6 +255,8 @@ pub struct AudioPrefsPayload {
     pub auto_mix_enabled: bool,
     #[serde(default)]
     pub audiophile_mode: bool,
+    #[serde(default)]
+    pub exclusive_mode: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -580,12 +584,14 @@ fn read_audio_prefs(conn: &Connection) -> AudioPrefsPayload {
     let exponential_volume = read_bool_setting(conn, "exponential_volume", false);
     let auto_mix_enabled = read_bool_setting(conn, "auto_mix_enabled", false);
     let audiophile_mode = read_bool_setting(conn, "audiophile_mode", false);
+    let exclusive_mode = read_bool_setting(conn, "exclusive_mode", false);
     AudioPrefsPayload {
         playback_speed,
         crossfade_ms,
         exponential_volume,
         auto_mix_enabled,
         audiophile_mode,
+        exclusive_mode,
     }
 }
 
@@ -4583,6 +4589,36 @@ fn cmd_player_get_signal_path(state: State<'_, AppState>) -> Result<SignalPathSn
 }
 
 #[tauri::command]
+async fn cmd_player_search_autoeq_db(
+    state: State<'_, AppState>,
+    query: String,
+    force_refresh: bool,
+) -> Result<AutoEqSearchResponse, String> {
+    let gov = state.network_governor.clone();
+    let cache_dir = state.autoeq_cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_and_search_autoeq_index(&gov, &cache_dir, &query, 40, force_refresh, None, false)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("AutoEq search task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn cmd_player_fetch_autoeq_profile(
+    state: State<'_, AppState>,
+    entry: AutoEqIndexEntry,
+) -> Result<ParsedAutoEqProfile, String> {
+    let gov = state.network_governor.clone();
+    let cache_dir = state.autoeq_cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        fetch_autoeq_profile(&gov, &cache_dir, &entry, None, false).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("AutoEq profile download failed: {e}"))?
+}
+
+#[tauri::command]
 fn cmd_player_save_eq_preset(
     state: State<'_, AppState>,
     name: String,
@@ -4631,6 +4667,7 @@ fn cmd_player_set_audio_prefs(
         exponential_volume: prefs.exponential_volume,
         auto_mix_enabled: prefs.auto_mix_enabled,
         audiophile_mode: prefs.audiophile_mode,
+        exclusive_mode: prefs.exclusive_mode,
     };
 
     state
@@ -4644,6 +4681,10 @@ fn cmd_player_set_audio_prefs(
     state
         .audio
         .set_volume_curve_exponential(clean.exponential_volume)
+        .map_err(|e| e.to_string())?;
+    state
+        .audio
+        .set_exclusive_mode(clean.exclusive_mode)
         .map_err(|e| e.to_string())?;
     state
         .auto_mix_enabled
@@ -4667,6 +4708,11 @@ fn cmd_player_set_audio_prefs(
             &conn,
             "audiophile_mode",
             if clean.audiophile_mode { "true" } else { "false" },
+        );
+        let _ = set_setting(
+            &conn,
+            "exclusive_mode",
+            if clean.exclusive_mode { "true" } else { "false" },
         );
     }
 
@@ -5293,12 +5339,14 @@ pub fn run() {
             let skins_dir = data_dir.join("skins");
             let skins_cache_dir = data_dir.join("skins-cache");
             let marketplace_cache_dir = data_dir.join("marketplace-cache");
+            let autoeq_cache_dir = data_dir.join("autoeq-cache");
             let cloud_cache_dir = data_dir.join("cloud_cache");
             std::fs::create_dir_all(&cover_dir)?;
             std::fs::create_dir_all(&lyrics_dir)?;
             std::fs::create_dir_all(&skins_dir)?;
             std::fs::create_dir_all(&skins_cache_dir)?;
             std::fs::create_dir_all(&marketplace_cache_dir)?;
+            std::fs::create_dir_all(&autoeq_cache_dir)?;
             std::fs::create_dir_all(&cloud_cache_dir)?;
             let conn = open_database(&db_path).map_err(|e| e.to_string())?;
 
@@ -5362,6 +5410,7 @@ pub fn run() {
             let _ = audio.set_volume_curve_exponential(audio_prefs.exponential_volume);
             let _ = audio.set_playback_speed(audio_prefs.playback_speed);
             let _ = audio.set_crossfade_ms(audio_prefs.crossfade_ms);
+            let _ = audio.set_exclusive_mode(audio_prefs.exclusive_mode);
             if let Some(ref dev) = device_id {
                 let _ = audio.select_output_device(Some(dev));
             }
@@ -5446,6 +5495,7 @@ pub fn run() {
                 skins_dir: skins_dir.clone(),
                 skins_cache_dir: skins_cache_dir.clone(),
                 marketplace_cache_dir: marketplace_cache_dir.clone(),
+                autoeq_cache_dir: autoeq_cache_dir.clone(),
                 skins_registry: skins_registry.clone(),
                 scanning: Arc::new(AtomicBool::new(false)),
                 analyzing_loudness: Arc::new(AtomicBool::new(false)),
@@ -6036,6 +6086,8 @@ pub fn run() {
             cmd_player_import_autoeq,
             cmd_player_list_autoeq_presets,
             cmd_player_get_signal_path,
+            cmd_player_search_autoeq_db,
+            cmd_player_fetch_autoeq_profile,
             cmd_player_get_audio_prefs,
             cmd_player_set_audio_prefs,
             cmd_player_set_playback_speed,

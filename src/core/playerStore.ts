@@ -5,7 +5,9 @@ import { create } from "zustand";
 import type {
   AudioDeviceInfo,
   AudioPrefsPayload,
+  AutoEqIndexEntry,
   AutoEqPresetDescriptor,
+  AutoEqSearchResponse,
   EqMode,
   EqSettingsPayload,
   LibrarySection,
@@ -62,6 +64,11 @@ interface PlayerState {
   parametricPreset: string;
   customParametricPresets: Record<string, StoredParametricPreset>;
   autoeqPresets: AutoEqPresetDescriptor[];
+  autoeqSearchResults: AutoEqIndexEntry[];
+  autoeqTotalIndexed: number;
+  autoeqSearching: boolean;
+  autoeqStaleWarning: string | null;
+  autoeqFetchingPath: string | null;
   signalPath: SignalPathSnapshot | null;
   replayGainMode: ReplayGainMode;
 
@@ -70,6 +77,7 @@ interface PlayerState {
   exponentialVolume: boolean;
   autoMixEnabled: boolean;
   audiophileMode: boolean;
+  exclusiveMode: boolean;
 
   devices: AudioDeviceInfo[];
   selectedDeviceId: string | null;
@@ -132,6 +140,8 @@ interface PlayerState {
   loadAutoEqPresets: () => Promise<void>;
   importAutoEqFile: () => Promise<ParsedAutoEqProfile | null>;
   importAutoEqText: (rawText: string, name?: string) => Promise<ParsedAutoEqProfile>;
+  searchAutoEqDb: (query: string, forceRefresh?: boolean) => Promise<void>;
+  applyAutoEqEntry: (entry: AutoEqIndexEntry) => Promise<ParsedAutoEqProfile>;
   refreshSignalPath: () => Promise<void>;
   setReplayGainMode: (mode: ReplayGainMode) => Promise<void>;
   setAudioPrefs: (partial: Partial<AudioPrefsPayload>) => Promise<void>;
@@ -210,6 +220,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   parametricPreset: "Custom",
   customParametricPresets: {},
   autoeqPresets: [],
+  autoeqSearchResults: [],
+  autoeqTotalIndexed: 0,
+  autoeqSearching: false,
+  autoeqStaleWarning: null,
+  autoeqFetchingPath: null,
   signalPath: null,
   replayGainMode: "track",
 
@@ -218,6 +233,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   exponentialVolume: false,
   autoMixEnabled: false,
   audiophileMode: false,
+  exclusiveMode: false,
 
   devices: [],
   selectedDeviceId: null,
@@ -317,6 +333,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       exponentialVolume: audioPrefs.exponential_volume,
       autoMixEnabled: audioPrefs.auto_mix_enabled,
       audiophileMode: Boolean(audioPrefs.audiophile_mode),
+      exclusiveMode: Boolean(audioPrefs.exclusive_mode),
       lastTickPerfMs: performance.now(),
     });
 
@@ -687,6 +704,40 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     return parsed;
   },
 
+  searchAutoEqDb: async (query, forceRefresh = false) => {
+    set({ autoeqSearching: true, autoeqStaleWarning: null });
+    try {
+      const resp = await invoke<AutoEqSearchResponse>("cmd_player_search_autoeq_db", {
+        query,
+        forceRefresh,
+      });
+      set({
+        autoeqSearchResults: resp.entries,
+        autoeqTotalIndexed: resp.total_indexed,
+        autoeqStaleWarning: resp.stale_warning,
+        autoeqSearching: false,
+      });
+    } catch (e) {
+      set({
+        autoeqSearching: false,
+        autoeqStaleWarning: String(e),
+      });
+    }
+  },
+
+  applyAutoEqEntry: async (entry) => {
+    set({ autoeqFetchingPath: entry.rel_path });
+    try {
+      const parsed = await invoke<ParsedAutoEqProfile>("cmd_player_fetch_autoeq_profile", {
+        entry,
+      });
+      await get().setParametricEq(true, parsed.preamp_db, parsed.bands, parsed.name);
+      return parsed;
+    } finally {
+      set({ autoeqFetchingPath: null });
+    }
+  },
+
   refreshSignalPath: async () => {
     try {
       const signalPath = await invoke<SignalPathSnapshot>("cmd_player_get_signal_path");
@@ -711,6 +762,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       exponential_volume: partial.exponential_volume ?? get().exponentialVolume,
       auto_mix_enabled: partial.auto_mix_enabled ?? get().autoMixEnabled,
       audiophile_mode: partial.audiophile_mode ?? get().audiophileMode,
+      exclusive_mode: partial.exclusive_mode ?? get().exclusiveMode,
     };
     const saved = await invoke<AudioPrefsPayload>("cmd_player_set_audio_prefs", { prefs: next });
     set({
@@ -719,6 +771,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       exponentialVolume: saved.exponential_volume,
       autoMixEnabled: saved.auto_mix_enabled,
       audiophileMode: Boolean(saved.audiophile_mode),
+      exclusiveMode: Boolean(saved.exclusive_mode),
     });
     if (saved.audiophile_mode) {
       void get().loadAutoEqPresets();

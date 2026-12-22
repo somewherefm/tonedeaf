@@ -345,6 +345,23 @@ export interface SignalPathSnapshot {
   replaygain_db: number | null;
   playback_speed: number;
   limiter_active: boolean;
+  output_mode: string;
+  bit_perfect: boolean;
+}
+
+export interface AutoEqIndexEntry {
+  name: string;
+  source: string;
+  rig: string;
+  form_factor: string;
+  rel_path: string;
+}
+
+export interface AutoEqSearchResponse {
+  entries: AutoEqIndexEntry[];
+  total_indexed: number;
+  from_cache: boolean;
+  stale_warning: string | null;
 }
 
 export interface EqSettingsPayload {
@@ -367,6 +384,7 @@ export interface AudioPrefsPayload {
   exponential_volume: boolean;
   auto_mix_enabled: boolean;
   audiophile_mode?: boolean;
+  exclusive_mode?: boolean;
 }
 
 export interface UnparsableFile {

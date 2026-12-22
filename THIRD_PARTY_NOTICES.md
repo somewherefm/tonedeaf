@@ -38,3 +38,9 @@
 | Font | Author | Purpose | License |
 |---|---|---|---|
 | `Asciid` (`public/fonts/asciid.woff`) | xero harrison (`fontvir.us`) | ASCII display header typeface for the Spotify TUI skin | Freeware (100% Free) |
+
+## External Data Sources
+
+| Source | Author | Purpose | License |
+|---|---|---|---|
+| [AutoEq](https://github.com/jaakkopasanen/AutoEq) | Jaakko Pasanen | Optional searchable IEM & headphone parametric EQ database fetched on demand | MIT |

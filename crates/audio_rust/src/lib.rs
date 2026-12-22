@@ -3,6 +3,8 @@ mod dsp;
 pub mod gdrive_stream;
 pub mod loudness;
 pub mod stream;
+#[cfg(windows)]
+mod wasapi_exclusive;
 pub mod wsola;
 
 pub use gdrive_stream::{
@@ -32,7 +34,7 @@ use tonedeaf_core::AudioBackend;
 use wsola::StereoWsola;
 
 #[derive(Debug, Clone, Copy)]
-struct StereoFrame {
+pub(crate) struct StereoFrame {
     gen_id: u64,
     track_seq: u64,
     l: f32,
@@ -56,10 +58,11 @@ enum EngineCommand {
     SeekMs { position_ms: u64, gen_id: u64 },
     SelectDevice { device_id: Option<String> },
     SetPlaybackSpeed(f32),
+    SetExclusiveMode(bool),
     Shutdown,
 }
 
-struct SharedAudioState {
+pub(crate) struct SharedAudioState {
     status: AtomicU8,
     generation: AtomicU64,
     next_track_seq: AtomicU64,
@@ -86,6 +89,8 @@ struct SharedAudioState {
     source_channels: AtomicU32,
     output_device_name: Mutex<String>,
     output_sample_format: Mutex<String>,
+    output_mode: Mutex<String>,
+    exclusive_mode: AtomicBool,
     limiter_active: AtomicBool,
     eof_reached: AtomicBool,
     device_lost: AtomicBool,
@@ -259,6 +264,8 @@ impl RustAudioEngine {
             source_channels: AtomicU32::new(0),
             output_device_name: Mutex::new("Default Device".to_string()),
             output_sample_format: Mutex::new("32-bit Float".to_string()),
+            output_mode: Mutex::new("WASAPI Shared".to_string()),
+            exclusive_mode: AtomicBool::new(false),
             limiter_active: AtomicBool::new(false),
             eof_reached: AtomicBool::new(false),
             device_lost: AtomicBool::new(false),
@@ -517,6 +524,12 @@ impl AudioBackend for RustAudioEngine {
         Ok(())
     }
 
+    fn set_exclusive_mode(&self, enabled: bool) -> Result<(), CoreError> {
+        self.shared.exclusive_mode.store(enabled, Ordering::Release);
+        let _ = self.tx.send(EngineCommand::SetExclusiveMode(enabled));
+        Ok(())
+    }
+
     fn signal_path(&self) -> SignalPathSnapshot {
         let source_sr = self.shared.source_sample_rate.load(Ordering::Acquire);
         let source_bd = self.shared.source_bit_depth.load(Ordering::Acquire);
@@ -562,13 +575,26 @@ impl AudioBackend for RustAudioEngine {
         };
         let playback_speed = f32::from_bits(self.shared.playback_speed_bits.load(Ordering::Acquire));
         let limiter_active = self.shared.limiter_active.load(Ordering::Acquire);
+        let output_mode = self
+            .shared
+            .output_mode
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "WASAPI Shared".to_string());
+        let resampled = source_sr > 0 && out_sr > 0 && source_sr != out_sr;
+        let bit_perfect = output_mode == "WASAPI Exclusive"
+            && source_sr > 0
+            && !resampled
+            && !eq_active
+            && replaygain_db.is_none()
+            && (playback_speed - 1.0).abs() < 0.005;
 
         SignalPathSnapshot {
             source_codec,
             source_sample_rate: (source_sr > 0).then_some(source_sr),
             source_bit_depth: (source_bd > 0).then_some(source_bd),
             source_channels: (source_ch > 0).then_some(source_ch as u16),
-            resampled: source_sr > 0 && out_sr > 0 && source_sr != out_sr,
+            resampled,
             output_sample_rate: out_sr,
             output_device,
             output_sample_format,
@@ -579,6 +605,8 @@ impl AudioBackend for RustAudioEngine {
             replaygain_db,
             playback_speed,
             limiter_active,
+            output_mode,
+            bit_perfect,
         }
     }
 
@@ -660,11 +688,60 @@ impl AudioBackend for RustAudioEngine {
     }
 }
 
+enum OutputHandle {
+    Cpal(Stream),
+    #[cfg(windows)]
+    WasapiExclusive(wasapi_exclusive::WasapiExclusiveOutput),
+}
+
 struct OutputPipeline {
-    _stream: Stream,
+    _stream: OutputHandle,
     device_name: String,
     sample_rate: u32,
     producer: rtrb::Producer<StereoFrame>,
+}
+
+fn build_output(
+    device_name: Option<&str>,
+    desired_sample_rate: u32,
+    exclusive_requested: bool,
+    shared: Arc<SharedAudioState>,
+) -> Result<OutputPipeline, CoreError> {
+    #[cfg(windows)]
+    if exclusive_requested {
+        match wasapi_exclusive::open_wasapi_exclusive(
+            device_name,
+            desired_sample_rate,
+            Arc::clone(&shared),
+        ) {
+            Ok(mut excl) => {
+                let (dummy_prod, _) = rtrb::RingBuffer::<StereoFrame>::new(1);
+                let producer = std::mem::replace(&mut excl.producer, dummy_prod);
+                let dev_name = excl.device_name.clone();
+                let sr = excl.sample_rate;
+                return Ok(OutputPipeline {
+                    _stream: OutputHandle::WasapiExclusive(excl),
+                    device_name: dev_name,
+                    sample_rate: sr,
+                    producer,
+                });
+            }
+            Err(e) => {
+                eprintln!("WASAPI Exclusive fallback to shared mode: {e}");
+                let pipe = build_cpal_output(device_name, Arc::clone(&shared))?;
+                if let Ok(mut m) = shared.output_mode.lock() {
+                    *m = "WASAPI Shared (Exclusive unavailable)".to_string();
+                }
+                return Ok(pipe);
+            }
+        }
+    }
+    let _ = desired_sample_rate;
+    let _ = exclusive_requested;
+    if let Ok(mut m) = shared.output_mode.lock() {
+        *m = "WASAPI Shared".to_string();
+    }
+    build_cpal_output(device_name, shared)
 }
 
 fn build_cpal_output(
@@ -798,7 +875,7 @@ fn build_cpal_output(
         .map_err(|e| CoreError::Audio(format!("failed to start audio stream: {e}")))?;
 
     Ok(OutputPipeline {
-        _stream: stream,
+        _stream: OutputHandle::Cpal(stream),
         device_name: actual_name,
         sample_rate,
         producer,
@@ -806,7 +883,7 @@ fn build_cpal_output(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fill_output_f32(
+pub(crate) fn fill_output_f32(
     data: &mut [f32],
     out_channels: usize,
     consumer: &mut rtrb::Consumer<StereoFrame>,
@@ -1202,9 +1279,34 @@ fn decode_worker(
                 }
                 EngineCommand::SelectDevice { device_id } => {
                     selected_device = device_id;
-                    if let Ok(new_out) =
-                        build_cpal_output(selected_device.as_deref(), Arc::clone(&shared))
-                    {
+                    let desired_sr = decoder.as_ref().map(|d| d.sample_rate).unwrap_or(48_000);
+                    let excl = shared.exclusive_mode.load(Ordering::Acquire);
+                    if let Ok(new_out) = build_output(
+                        selected_device.as_deref(),
+                        desired_sr,
+                        excl,
+                        Arc::clone(&shared),
+                    ) {
+                        let new_rate = new_out.sample_rate;
+                        output = Some(new_out);
+                        if let Some(dec) = decoder.as_ref() {
+                            resampler = if dec.sample_rate != new_rate {
+                                ResamplerState::new(dec.sample_rate, new_rate).ok()
+                            } else {
+                                None
+                            };
+                        }
+                    }
+                }
+                EngineCommand::SetExclusiveMode(enabled) => {
+                    let desired_sr = decoder.as_ref().map(|d| d.sample_rate).unwrap_or(48_000);
+                    drop(output.take());
+                    if let Ok(new_out) = build_output(
+                        selected_device.as_deref(),
+                        desired_sr,
+                        enabled,
+                        Arc::clone(&shared),
+                    ) {
                         let new_rate = new_out.sample_rate;
                         output = Some(new_out);
                         if let Some(dec) = decoder.as_ref() {
@@ -1231,7 +1333,13 @@ fn decode_worker(
                     pending_idx = 0;
 
                     if output.is_none() {
-                        match build_cpal_output(selected_device.as_deref(), Arc::clone(&shared)) {
+                        let excl = shared.exclusive_mode.load(Ordering::Acquire);
+                        match build_output(
+                            selected_device.as_deref(),
+                            48_000,
+                            excl,
+                            Arc::clone(&shared),
+                        ) {
                             Ok(o) => output = Some(o),
                             Err(e) => {
                                 eprintln!("Audio output init error: {e}");
@@ -1270,6 +1378,20 @@ fn decode_worker(
                                 .source_channels
                                 .store(dec._channels as u32, Ordering::Release);
                             shared.clear_and_set_track_meta(seq, uri, dec.duration_ms);
+                            // Follow Track: switch exclusive DAC sample rate to match source track
+                            if shared.exclusive_mode.load(Ordering::Acquire)
+                                && output.as_ref().map(|o| o.sample_rate) != Some(dec.sample_rate)
+                            {
+                                drop(output.take());
+                                if let Ok(new_out) = build_output(
+                                    selected_device.as_deref(),
+                                    dec.sample_rate,
+                                    true,
+                                    Arc::clone(&shared),
+                                ) {
+                                    output = Some(new_out);
+                                }
+                            }
                             let out_sr = output.as_ref().map(|o| o.sample_rate).unwrap_or(48_000);
                             resampler = if dec.sample_rate != out_sr {
                                 ResamplerState::new(dec.sample_rate, out_sr).ok()
@@ -1303,7 +1425,13 @@ fn decode_worker(
                     pending_idx = 0;
 
                     if output.is_none() {
-                        match build_cpal_output(selected_device.as_deref(), Arc::clone(&shared)) {
+                        let excl = shared.exclusive_mode.load(Ordering::Acquire);
+                        match build_output(
+                            selected_device.as_deref(),
+                            48_000,
+                            excl,
+                            Arc::clone(&shared),
+                        ) {
                             Ok(o) => output = Some(o),
                             Err(e) => {
                                 shared.set_live_state("error", Some(format!("Audio output init error: {e}")));
@@ -1359,7 +1487,14 @@ fn decode_worker(
         // Hotplug recovery & automatic Windows default device switch tracking
         if shared.device_lost.swap(false, Ordering::AcqRel) {
             thread::sleep(Duration::from_millis(200));
-            if let Ok(new_out) = build_cpal_output(selected_device.as_deref(), Arc::clone(&shared)) {
+            let excl = shared.exclusive_mode.load(Ordering::Acquire);
+            let desired_sr = decoder.as_ref().map(|d| d.sample_rate).unwrap_or(48_000);
+            if let Ok(new_out) = build_output(
+                selected_device.as_deref(),
+                desired_sr,
+                excl,
+                Arc::clone(&shared),
+            ) {
                 let new_rate = new_out.sample_rate;
                 output = Some(new_out);
                 if let Some(dec) = decoder.as_ref() {
@@ -1379,7 +1514,9 @@ fn decode_worker(
                 let host = cpal::default_host();
                 if let Some(def_name) = host.default_output_device().and_then(|d| d.name().ok()) {
                     if def_name != current_name {
-                        if let Ok(new_out) = build_cpal_output(None, Arc::clone(&shared)) {
+                        let excl = shared.exclusive_mode.load(Ordering::Acquire);
+            let desired_sr = decoder.as_ref().map(|d| d.sample_rate).unwrap_or(48_000);
+            if let Ok(new_out) = build_output(None, desired_sr, excl, Arc::clone(&shared)) {
                             let new_rate = new_out.sample_rate;
                             output = Some(new_out);
                             if let Some(dec) = decoder.as_ref() {
@@ -1885,6 +2022,8 @@ mod tests {
             source_channels: AtomicU32::new(0),
             output_device_name: Mutex::new("Default Device".to_string()),
             output_sample_format: Mutex::new("32-bit Float".to_string()),
+            output_mode: Mutex::new("WASAPI Shared".to_string()),
+            exclusive_mode: AtomicBool::new(false),
             limiter_active: AtomicBool::new(false),
             eof_reached: AtomicBool::new(false),
             device_lost: AtomicBool::new(false),

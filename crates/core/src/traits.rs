@@ -105,6 +105,8 @@ pub struct SignalPathSnapshot {
     pub replaygain_db: Option<f32>,
     pub playback_speed: f32,
     pub limiter_active: bool,
+    pub output_mode: String,
+    pub bit_perfect: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +172,9 @@ pub trait AudioBackend: Send + Sync {
     }
     fn signal_path(&self) -> SignalPathSnapshot {
         SignalPathSnapshot::default()
+    }
+    fn set_exclusive_mode(&self, _enabled: bool) -> Result<(), CoreError> {
+        Ok(())
     }
     fn set_volume_curve_exponential(&self, _enabled: bool) -> Result<(), CoreError> {
         Ok(())

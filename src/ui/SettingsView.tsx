@@ -222,6 +222,7 @@ export function SettingsView() {
     exponentialVolume,
     autoMixEnabled,
     audiophileMode,
+    exclusiveMode,
     setAudioPrefs,
   } = usePlayerStore();
 
@@ -233,6 +234,7 @@ export function SettingsView() {
       exponential_volume: false,
       auto_mix_enabled: false,
       audiophile_mode: false,
+      exclusive_mode: false,
     });
   };
 
@@ -786,6 +788,26 @@ export function SettingsView() {
                         ariaLabel="Audiophile Mode"
                       />
                     </div>
+
+                    {audiophileMode && (
+                      <div
+                        className="flex items-center justify-between gap-4 border-t pt-3 text-sm"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <div>
+                          <span>WASAPI Exclusive Mode (Bit-Perfect)</span>
+                          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                            Bypasses the Windows mixer and matches your DAC&apos;s sample rate to
+                            each track. Other apps will be muted while playing.
+                          </p>
+                        </div>
+                        <ToggleSwitch
+                          checked={exclusiveMode}
+                          onChange={(v) => void setAudioPrefs({ exclusive_mode: v })}
+                          ariaLabel="WASAPI Exclusive Mode"
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </section>

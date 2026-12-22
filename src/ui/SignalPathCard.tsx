@@ -71,9 +71,32 @@ export function SignalPathCard() {
       }}
     >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-semibold">
+        <div className="flex flex-wrap items-center gap-1.5 font-semibold">
           <Activity className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
           <span>Signal Path</span>
+          {sp?.bit_perfect && (
+            <span
+              className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+              style={{
+                backgroundColor: "color-mix(in srgb, var(--status-success) 16%, transparent)",
+                color: "var(--status-success)",
+              }}
+              title="Exclusive mode active with native sample rate and zero DSP alteration."
+            >
+              Bit-Perfect
+            </span>
+          )}
+          {sp?.output_mode && (
+            <span
+              className="rounded px-1.5 py-0.5 text-[10px] font-normal"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              {sp.output_mode}
+            </span>
+          )}
           {sp?.limiter_active && (
             <span
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium"

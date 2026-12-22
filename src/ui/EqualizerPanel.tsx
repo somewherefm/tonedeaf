@@ -4,7 +4,9 @@ import {
   ClipboardPaste,
   Copy,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
   Upload,
   X,
@@ -257,6 +259,11 @@ export function EqualizerPanel({ compact = false, onClose }: EqualizerPanelProps
   const parametricPreset = usePlayerStore((s) => s.parametricPreset);
   const customParametricPresets = usePlayerStore((s) => s.customParametricPresets);
   const autoeqPresets = usePlayerStore((s) => s.autoeqPresets);
+  const autoeqSearchResults = usePlayerStore((s) => s.autoeqSearchResults);
+  const autoeqTotalIndexed = usePlayerStore((s) => s.autoeqTotalIndexed);
+  const autoeqSearching = usePlayerStore((s) => s.autoeqSearching);
+  const autoeqStaleWarning = usePlayerStore((s) => s.autoeqStaleWarning);
+  const autoeqFetchingPath = usePlayerStore((s) => s.autoeqFetchingPath);
 
   const setEq = usePlayerStore((s) => s.setEq);
   const saveEqPreset = usePlayerStore((s) => s.saveEqPreset);
@@ -268,12 +275,16 @@ export function EqualizerPanel({ compact = false, onClose }: EqualizerPanelProps
   const loadAutoEqPresets = usePlayerStore((s) => s.loadAutoEqPresets);
   const importAutoEqFile = usePlayerStore((s) => s.importAutoEqFile);
   const importAutoEqText = usePlayerStore((s) => s.importAutoEqText);
+  const searchAutoEqDb = usePlayerStore((s) => s.searchAutoEqDb);
+  const applyAutoEqEntry = usePlayerStore((s) => s.applyAutoEqEntry);
 
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteDraft, setPasteDraft] = useState("");
   const [pasteName, setPasteName] = useState("");
+  const [showAutoEqSearch, setShowAutoEqSearch] = useState(false);
+  const [autoeqQuery, setAutoeqQuery] = useState("");
   const [feedback, setFeedback] = useState<{ kind: "ok" | "warn" | "err"; text: string } | null>(
     null,
   );
@@ -751,6 +762,26 @@ export function EqualizerPanel({ compact = false, onClose }: EqualizerPanelProps
             />
             <button
               type="button"
+              onClick={() => {
+                setFeedback(null);
+                const next = !showAutoEqSearch;
+                setShowAutoEqSearch(next);
+                if (next && autoeqSearchResults.length === 0) {
+                  void searchAutoEqDb(autoeqQuery, false);
+                }
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-surface-hover)]"
+              style={{
+                borderColor: showAutoEqSearch ? "var(--accent)" : "var(--border-subtle)",
+                color: showAutoEqSearch ? "var(--accent)" : "var(--text-primary)",
+              }}
+              title="Search full AutoEq IEM & headphone database"
+            >
+              <Search className="h-3 w-3" />
+              AutoEq DB
+            </button>
+            <button
+              type="button"
               onClick={async () => {
                 setFeedback(null);
                 try {
@@ -821,6 +852,118 @@ export function EqualizerPanel({ compact = false, onClose }: EqualizerPanelProps
               </button>
             )}
           </div>
+
+          {/* Searchable AutoEq DB drawer */}
+          {showAutoEqSearch && (
+            <div
+              className="space-y-2 rounded-lg border p-2.5 text-xs"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void searchAutoEqDb(autoeqQuery, false);
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={autoeqQuery}
+                  onChange={(e) => setAutoeqQuery(e.target.value)}
+                  placeholder="Search IEM or headphone (e.g. Moondrop Chu, HD 600)..."
+                  className="min-w-0 flex-1 rounded border px-2 py-1 text-xs outline-none"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={autoeqSearching}
+                  className="cursor-pointer rounded px-2.5 py-1 text-[11px] font-medium disabled:opacity-50"
+                  style={{
+                    backgroundColor: "var(--accent)",
+                    color: "var(--accent-foreground)",
+                  }}
+                >
+                  {autoeqSearching ? "..." : "Search"}
+                </button>
+                <button
+                  type="button"
+                  disabled={autoeqSearching}
+                  onClick={() => void searchAutoEqDb(autoeqQuery, true)}
+                  className="cursor-pointer rounded border p-1 opacity-75 hover:bg-[var(--bg-surface-hover)] hover:opacity-100 disabled:opacity-40"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                  title="Refresh AutoEq index from GitHub"
+                  aria-label="Refresh AutoEq index"
+                >
+                  <RefreshCw className={`h-3 w-3 ${autoeqSearching ? "animate-spin" : ""}`} />
+                </button>
+              </form>
+
+              <div className="flex items-center justify-between text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                <span>
+                  {autoeqTotalIndexed > 0
+                    ? `${autoeqTotalIndexed.toLocaleString()} profiles indexed (cached offline)`
+                    : "Click Search to download & cache the AutoEq index."}
+                </span>
+              </div>
+
+              {autoeqStaleWarning && (
+                <p className="text-[11px]" style={{ color: "var(--status-warning)" }}>
+                  {autoeqStaleWarning}
+                </p>
+              )}
+
+              {autoeqSearchResults.length > 0 && (
+                <div className="max-h-44 space-y-1 overflow-y-auto pr-0.5">
+                  {autoeqSearchResults.map((entry) => {
+                    const busy = autoeqFetchingPath === entry.rel_path;
+                    return (
+                      <div
+                        key={entry.rel_path}
+                        className="flex items-center justify-between gap-2 rounded border px-2 py-1"
+                        style={{
+                          backgroundColor: "var(--bg-surface)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-[11px] font-medium">{entry.name}</div>
+                          <div className="truncate text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                            {entry.form_factor} · {entry.source}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            try {
+                              const parsed = await applyAutoEqEntry(entry);
+                              setFeedback({
+                                kind: parsed.warnings.length > 0 ? "warn" : "ok",
+                                text: `Applied "${parsed.name}" (${parsed.bands.length} bands, Preamp ${parsed.preamp_db.toFixed(1)} dB).`,
+                              });
+                            } catch (err) {
+                              setFeedback({ kind: "err", text: String(err) });
+                            }
+                          }}
+                          className="shrink-0 cursor-pointer rounded border px-2 py-0.5 text-[10px] font-medium hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+                          style={{ borderColor: "var(--border-subtle)" }}
+                        >
+                          {busy ? "..." : "Apply"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Paste AutoEq drawer */}
           {showPasteBox && (
