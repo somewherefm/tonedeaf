@@ -221,6 +221,8 @@ export function SettingsView() {
     crossfadeMs,
     exponentialVolume,
     autoMixEnabled,
+    audiophileMode,
+    exclusiveMode,
     setAudioPrefs,
   } = usePlayerStore();
 
@@ -231,6 +233,8 @@ export function SettingsView() {
       crossfade_ms: 0,
       exponential_volume: false,
       auto_mix_enabled: false,
+      audiophile_mode: false,
+      exclusive_mode: false,
     });
   };
 
@@ -766,6 +770,44 @@ export function SettingsView() {
                         ariaLabel="Smoother low-volume slider"
                       />
                     </div>
+
+                    <div
+                      className="flex items-center justify-between gap-4 border-t pt-3 text-sm"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      <div>
+                        <span>Audiophile Mode</span>
+                        <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                          Unlocks Signal Path details, Parametric EQ, Preamp, and AutoEq IEM preset
+                          import.
+                        </p>
+                      </div>
+                      <ToggleSwitch
+                        checked={audiophileMode}
+                        onChange={(v) => void setAudioPrefs({ audiophile_mode: v })}
+                        ariaLabel="Audiophile Mode"
+                      />
+                    </div>
+
+                    {audiophileMode && (
+                      <div
+                        className="flex items-center justify-between gap-4 border-t pt-3 text-sm"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <div>
+                          <span>WASAPI Exclusive Mode (Bit-Perfect)</span>
+                          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                            Bypasses the Windows mixer and matches your DAC&apos;s sample rate to
+                            each track. Other apps will be muted while playing.
+                          </p>
+                        </div>
+                        <ToggleSwitch
+                          checked={exclusiveMode}
+                          onChange={(v) => void setAudioPrefs({ exclusive_mode: v })}
+                          ariaLabel="WASAPI Exclusive Mode"
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </section>
@@ -777,7 +819,9 @@ export function SettingsView() {
               <div>
                 <h3 className="text-xl font-bold tracking-tight">Equalizer</h3>
                 <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-                  10-band equalizer. Fine-tune bass, mids, and treble for each speaker or headphone.
+                  {audiophileMode
+                    ? "10-band graphic EQ, up to 32-band parametric EQ, AutoEq import, preamp, and live signal path per output device."
+                    : "10-band equalizer. Fine-tune bass, mids, and treble for each speaker or headphone."}
                 </p>
               </div>
 

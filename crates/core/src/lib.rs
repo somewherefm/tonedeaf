@@ -1,3 +1,4 @@
+pub mod autoeq;
 pub mod css_sanitizer;
 pub mod db;
 pub mod gdrive;

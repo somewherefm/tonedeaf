@@ -12,6 +12,11 @@ use tonedeaf_audio_rust::{
     analyze_track_loudness, download_cloud_track_complete, CloudMediaResolver, CloudStreamSpec,
     RustAudioEngine,
 };
+use tonedeaf_core::autoeq::{
+    builtin_autoeq_presets, default_parametric_bands, fetch_autoeq_profile, parse_autoeq_text,
+    sync_and_search_autoeq_index, AutoEqIndexEntry, AutoEqPresetDescriptor, AutoEqSearchResponse,
+    ParsedAutoEqProfile,
+};
 use tonedeaf_core::db::{
     add_folder, add_tracks_to_playlist, clear_cloud_cache_entries, create_playlist,
     delete_playlist,
@@ -75,7 +80,8 @@ use tonedeaf_core::skins::{
     summary_from_record, CachedSkinRecord, LocalSkinInspection, SkinSummary,
 };
 use tonedeaf_core::traits::{
-    AudioDeviceInfo, MediaMetadataSnapshot, PlaybackStatus,
+    AudioDeviceInfo, EqMode, MediaMetadataSnapshot, ParametricBand, PlaybackStatus,
+    SignalPathSnapshot,
 };
 use tonedeaf_core::{AudioBackend, MediaSessionBridge};
 use tonedeaf_platform_windows::{
@@ -101,6 +107,7 @@ pub struct AppState {
     pub skins_dir: PathBuf,
     pub skins_cache_dir: PathBuf,
     pub marketplace_cache_dir: PathBuf,
+    pub autoeq_cache_dir: PathBuf,
     pub skins_registry: Arc<Mutex<Vec<CachedSkinRecord>>>,
     pub scanning: Arc<AtomicBool>,
     pub analyzing_loudness: Arc<AtomicBool>,
@@ -201,10 +208,24 @@ pub struct FetchedCoverPreview {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct StoredParametricPreset {
+    pub preamp_db: f32,
+    pub bands: Vec<ParametricBand>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct StoredEqProfile {
     pub enabled: bool,
     pub gains_db: [f32; 10],
     pub preset: String,
+    #[serde(default)]
+    pub mode: EqMode,
+    #[serde(default)]
+    pub preamp_db: f32,
+    #[serde(default)]
+    pub parametric_bands: Vec<ParametricBand>,
+    #[serde(default)]
+    pub parametric_preset: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -215,6 +236,16 @@ pub struct EqSettingsPayload {
     pub device_key: String,
     pub device_label: String,
     pub custom_presets: HashMap<String, [f32; 10]>,
+    #[serde(default)]
+    pub mode: EqMode,
+    #[serde(default)]
+    pub preamp_db: f32,
+    #[serde(default)]
+    pub parametric_bands: Vec<ParametricBand>,
+    #[serde(default)]
+    pub parametric_preset: String,
+    #[serde(default)]
+    pub custom_parametric_presets: HashMap<String, StoredParametricPreset>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -223,6 +254,10 @@ pub struct AudioPrefsPayload {
     pub crossfade_ms: u32,
     pub exponential_volume: bool,
     pub auto_mix_enabled: bool,
+    #[serde(default)]
+    pub audiophile_mode: bool,
+    #[serde(default)]
+    pub exclusive_mode: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -450,10 +485,28 @@ fn load_custom_presets(conn: &Connection) -> HashMap<String, [f32; 10]> {
         .unwrap_or_default()
 }
 
+fn load_custom_parametric_presets(conn: &Connection) -> HashMap<String, StoredParametricPreset> {
+    get_setting(conn, "eq_custom_parametric_presets_json")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn apply_eq_payload_to_audio(audio: &dyn AudioBackend, eq: &EqSettingsPayload) {
+    if eq.mode == EqMode::Parametric {
+        let _ = audio.set_parametric_eq(eq.enabled, eq.preamp_db, &eq.parametric_bands);
+    } else {
+        let _ = audio.set_eq_enabled(eq.enabled);
+        let _ = audio.set_eq_bands(&eq.gains_db);
+    }
+}
+
 fn load_eq_for_device(conn: &Connection, device_id: Option<&str>) -> EqSettingsPayload {
     let key = device_profile_key(device_id);
     let label = device_profile_label(device_id);
     let custom_presets = load_custom_presets(conn);
+    let custom_parametric_presets = load_custom_parametric_presets(conn);
     let profiles: HashMap<String, StoredEqProfile> = get_setting(conn, "eq_device_profiles_json")
         .ok()
         .flatten()
@@ -461,6 +514,16 @@ fn load_eq_for_device(conn: &Connection, device_id: Option<&str>) -> EqSettingsP
         .unwrap_or_default();
 
     if let Some(p) = profiles.get(&key) {
+        let parametric_bands = if p.parametric_bands.is_empty() {
+            default_parametric_bands()
+        } else {
+            p.parametric_bands.clone()
+        };
+        let parametric_preset = if p.parametric_preset.trim().is_empty() {
+            "Custom".to_string()
+        } else {
+            p.parametric_preset.clone()
+        };
         return EqSettingsPayload {
             enabled: p.enabled,
             gains_db: p.gains_db,
@@ -468,6 +531,11 @@ fn load_eq_for_device(conn: &Connection, device_id: Option<&str>) -> EqSettingsP
             device_key: key,
             device_label: label,
             custom_presets,
+            mode: p.mode,
+            preamp_db: p.preamp_db,
+            parametric_bands,
+            parametric_preset,
+            custom_parametric_presets,
         };
     }
 
@@ -493,6 +561,11 @@ fn load_eq_for_device(conn: &Connection, device_id: Option<&str>) -> EqSettingsP
         device_key: key,
         device_label: label,
         custom_presets,
+        mode: EqMode::Graphic,
+        preamp_db: 0.0,
+        parametric_bands: default_parametric_bands(),
+        parametric_preset: "Custom".to_string(),
+        custom_parametric_presets,
     }
 }
 
@@ -511,11 +584,15 @@ fn read_audio_prefs(conn: &Connection) -> AudioPrefsPayload {
         .unwrap_or(0);
     let exponential_volume = read_bool_setting(conn, "exponential_volume", false);
     let auto_mix_enabled = read_bool_setting(conn, "auto_mix_enabled", false);
+    let audiophile_mode = read_bool_setting(conn, "audiophile_mode", false);
+    let exclusive_mode = read_bool_setting(conn, "exclusive_mode", false);
     AudioPrefsPayload {
         playback_speed,
         crossfade_ms,
         exponential_volume,
         auto_mix_enabled,
+        audiophile_mode,
+        exclusive_mode,
     }
 }
 
@@ -4257,8 +4334,7 @@ fn cmd_player_select_device(
         let _ = set_setting(&conn, "output_device_id", device_id.as_deref().unwrap_or(""));
         load_eq_for_device(&conn, device_id.as_deref())
     };
-    let _ = state.audio.set_eq_enabled(eq_payload.enabled);
-    let _ = state.audio.set_eq_bands(&eq_payload.gains_db);
+    apply_eq_payload_to_audio(state.audio.as_ref(), &eq_payload);
     let _ = app.emit("eq:updated", eq_payload);
     Ok(())
 }
@@ -4335,18 +4411,240 @@ fn cmd_player_set_eq(
         .flatten()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    let existing = profiles.get(&key).cloned();
     profiles.insert(
         key,
         StoredEqProfile {
             enabled,
             gains_db,
             preset,
+            mode: EqMode::Graphic,
+            preamp_db: existing.as_ref().map(|e| e.preamp_db).unwrap_or(0.0),
+            parametric_bands: existing
+                .as_ref()
+                .map(|e| e.parametric_bands.clone())
+                .unwrap_or_else(default_parametric_bands),
+            parametric_preset: existing
+                .as_ref()
+                .map(|e| e.parametric_preset.clone())
+                .unwrap_or_else(|| "Custom".to_string()),
         },
     );
     if let Ok(p_json) = serde_json::to_string(&profiles) {
         let _ = set_setting(&conn, "eq_device_profiles_json", &p_json);
     }
     Ok(())
+}
+
+#[tauri::command]
+fn cmd_player_set_eq_mode(
+    state: State<'_, AppState>,
+    mode: EqMode,
+) -> Result<EqSettingsPayload, String> {
+    let dev = state
+        .selected_device_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let key = device_profile_key(dev.as_deref());
+    let payload = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let current = load_eq_for_device(&conn, dev.as_deref());
+        let mut profiles: HashMap<String, StoredEqProfile> =
+            get_setting(&conn, "eq_device_profiles_json")
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+        profiles.insert(
+            key,
+            StoredEqProfile {
+                enabled: current.enabled,
+                gains_db: current.gains_db,
+                preset: current.preset.clone(),
+                mode,
+                preamp_db: current.preamp_db,
+                parametric_bands: current.parametric_bands.clone(),
+                parametric_preset: current.parametric_preset.clone(),
+            },
+        );
+        if let Ok(p_json) = serde_json::to_string(&profiles) {
+            let _ = set_setting(&conn, "eq_device_profiles_json", &p_json);
+        }
+        EqSettingsPayload { mode, ..current }
+    };
+    apply_eq_payload_to_audio(state.audio.as_ref(), &payload);
+    Ok(payload)
+}
+
+#[tauri::command]
+fn cmd_player_set_parametric_eq(
+    state: State<'_, AppState>,
+    enabled: bool,
+    preamp_db: f32,
+    bands: Vec<ParametricBand>,
+    preset: String,
+) -> Result<(), String> {
+    let clamped_pre = preamp_db.clamp(-24.0, 12.0);
+    let limited: Vec<ParametricBand> = bands
+        .into_iter()
+        .take(tonedeaf_core::traits::MAX_PARAMETRIC_BANDS)
+        .collect();
+    state
+        .audio
+        .set_parametric_eq(enabled, clamped_pre, &limited)
+        .map_err(|e| e.to_string())?;
+
+    let dev = state
+        .selected_device_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let key = device_profile_key(dev.as_deref());
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    set_setting(&conn, "eq_enabled", if enabled { "true" } else { "false" })
+        .map_err(|e| e.to_string())?;
+    let mut profiles: HashMap<String, StoredEqProfile> = get_setting(&conn, "eq_device_profiles_json")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let existing = profiles.get(&key).cloned();
+    profiles.insert(
+        key,
+        StoredEqProfile {
+            enabled,
+            gains_db: existing.as_ref().map(|e| e.gains_db).unwrap_or([0.0; 10]),
+            preset: existing
+                .as_ref()
+                .map(|e| e.preset.clone())
+                .unwrap_or_else(|| "Flat".to_string()),
+            mode: EqMode::Parametric,
+            preamp_db: clamped_pre,
+            parametric_bands: limited,
+            parametric_preset: preset,
+        },
+    );
+    if let Ok(p_json) = serde_json::to_string(&profiles) {
+        let _ = set_setting(&conn, "eq_device_profiles_json", &p_json);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cmd_player_save_parametric_preset(
+    state: State<'_, AppState>,
+    name: String,
+    preamp_db: f32,
+    bands: Vec<ParametricBand>,
+) -> Result<HashMap<String, StoredParametricPreset>, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Preset name cannot be empty.".into());
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut presets = load_custom_parametric_presets(&conn);
+    presets.insert(
+        trimmed.to_string(),
+        StoredParametricPreset {
+            preamp_db: preamp_db.clamp(-24.0, 12.0),
+            bands: bands
+                .into_iter()
+                .take(tonedeaf_core::traits::MAX_PARAMETRIC_BANDS)
+                .collect(),
+        },
+    );
+    let json = serde_json::to_string(&presets).map_err(|e| e.to_string())?;
+    set_setting(&conn, "eq_custom_parametric_presets_json", &json).map_err(|e| e.to_string())?;
+    Ok(presets)
+}
+
+#[tauri::command]
+fn cmd_player_delete_parametric_preset(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<HashMap<String, StoredParametricPreset>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut presets = load_custom_parametric_presets(&conn);
+    presets.remove(name.trim());
+    let json = serde_json::to_string(&presets).map_err(|e| e.to_string())?;
+    set_setting(&conn, "eq_custom_parametric_presets_json", &json).map_err(|e| e.to_string())?;
+    Ok(presets)
+}
+
+#[tauri::command]
+fn cmd_player_import_autoeq(
+    file_path: Option<String>,
+    raw_text: Option<String>,
+    name: Option<String>,
+) -> Result<ParsedAutoEqProfile, String> {
+    const MAX_AUTOEQ_BYTES: u64 = 256 * 1024;
+    if let Some(path_str) = file_path {
+        use std::io::Read;
+        let path = Path::new(&path_str);
+        let file = std::fs::File::open(path)
+            .map_err(|e| format!("Failed opening AutoEq file: {e}"))?;
+        let mut buf = Vec::new();
+        file.take(MAX_AUTOEQ_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed reading AutoEq file: {e}"))?;
+        if buf.len() as u64 > MAX_AUTOEQ_BYTES {
+            return Err("AutoEq file is too large (max 256 KB).".into());
+        }
+        let text = String::from_utf8(buf)
+            .map_err(|_| "AutoEq file must be valid UTF-8 text.".to_string())?;
+        let fallback = name
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                path.file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_default();
+        return parse_autoeq_text(&text, &fallback).map_err(|e| e.to_string());
+    }
+    let text = raw_text.ok_or_else(|| "Provide either a file or AutoEq text.".to_string())?;
+    parse_autoeq_text(&text, name.as_deref().unwrap_or("")).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_player_list_autoeq_presets() -> Result<Vec<AutoEqPresetDescriptor>, String> {
+    Ok(builtin_autoeq_presets())
+}
+
+#[tauri::command]
+fn cmd_player_get_signal_path(state: State<'_, AppState>) -> Result<SignalPathSnapshot, String> {
+    Ok(state.audio.signal_path())
+}
+
+#[tauri::command]
+async fn cmd_player_search_autoeq_db(
+    state: State<'_, AppState>,
+    query: String,
+    force_refresh: bool,
+) -> Result<AutoEqSearchResponse, String> {
+    let gov = state.network_governor.clone();
+    let cache_dir = state.autoeq_cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_and_search_autoeq_index(&gov, &cache_dir, &query, 40, force_refresh, None, false)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("AutoEq search task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn cmd_player_fetch_autoeq_profile(
+    state: State<'_, AppState>,
+    entry: AutoEqIndexEntry,
+) -> Result<ParsedAutoEqProfile, String> {
+    let gov = state.network_governor.clone();
+    let cache_dir = state.autoeq_cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        fetch_autoeq_profile(&gov, &cache_dir, &entry, None, false).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("AutoEq profile download failed: {e}"))?
 }
 
 #[tauri::command]
@@ -4397,6 +4695,8 @@ fn cmd_player_set_audio_prefs(
         crossfade_ms: prefs.crossfade_ms.min(12_000),
         exponential_volume: prefs.exponential_volume,
         auto_mix_enabled: prefs.auto_mix_enabled,
+        audiophile_mode: prefs.audiophile_mode,
+        exclusive_mode: prefs.exclusive_mode,
     };
 
     state
@@ -4410,6 +4710,10 @@ fn cmd_player_set_audio_prefs(
     state
         .audio
         .set_volume_curve_exponential(clean.exponential_volume)
+        .map_err(|e| e.to_string())?;
+    state
+        .audio
+        .set_exclusive_mode(clean.exclusive_mode)
         .map_err(|e| e.to_string())?;
     state
         .auto_mix_enabled
@@ -4428,6 +4732,16 @@ fn cmd_player_set_audio_prefs(
             &conn,
             "auto_mix_enabled",
             if clean.auto_mix_enabled { "true" } else { "false" },
+        );
+        let _ = set_setting(
+            &conn,
+            "audiophile_mode",
+            if clean.audiophile_mode { "true" } else { "false" },
+        );
+        let _ = set_setting(
+            &conn,
+            "exclusive_mode",
+            if clean.exclusive_mode { "true" } else { "false" },
         );
     }
 
@@ -5054,12 +5368,14 @@ pub fn run() {
             let skins_dir = data_dir.join("skins");
             let skins_cache_dir = data_dir.join("skins-cache");
             let marketplace_cache_dir = data_dir.join("marketplace-cache");
+            let autoeq_cache_dir = data_dir.join("autoeq-cache");
             let cloud_cache_dir = data_dir.join("cloud_cache");
             std::fs::create_dir_all(&cover_dir)?;
             std::fs::create_dir_all(&lyrics_dir)?;
             std::fs::create_dir_all(&skins_dir)?;
             std::fs::create_dir_all(&skins_cache_dir)?;
             std::fs::create_dir_all(&marketplace_cache_dir)?;
+            std::fs::create_dir_all(&autoeq_cache_dir)?;
             std::fs::create_dir_all(&cloud_cache_dir)?;
             let conn = open_database(&db_path).map_err(|e| e.to_string())?;
 
@@ -5119,11 +5435,11 @@ pub fn run() {
             let audio: Arc<dyn AudioBackend> =
                 Arc::new(RustAudioEngine::new_with_cloud(Some(Arc::clone(&cloud_resolver))));
             let _ = audio.set_volume(volume);
-            let _ = audio.set_eq_enabled(eq_payload.enabled);
-            let _ = audio.set_eq_bands(&eq_payload.gains_db);
+            apply_eq_payload_to_audio(audio.as_ref(), &eq_payload);
             let _ = audio.set_volume_curve_exponential(audio_prefs.exponential_volume);
             let _ = audio.set_playback_speed(audio_prefs.playback_speed);
             let _ = audio.set_crossfade_ms(audio_prefs.crossfade_ms);
+            let _ = audio.set_exclusive_mode(audio_prefs.exclusive_mode);
             if let Some(ref dev) = device_id {
                 let _ = audio.select_output_device(Some(dev));
             }
@@ -5208,6 +5524,7 @@ pub fn run() {
                 skins_dir: skins_dir.clone(),
                 skins_cache_dir: skins_cache_dir.clone(),
                 marketplace_cache_dir: marketplace_cache_dir.clone(),
+                autoeq_cache_dir: autoeq_cache_dir.clone(),
                 skins_registry: skins_registry.clone(),
                 scanning: Arc::new(AtomicBool::new(false)),
                 analyzing_loudness: Arc::new(AtomicBool::new(false)),
@@ -5791,6 +6108,15 @@ pub fn run() {
             cmd_player_set_eq,
             cmd_player_save_eq_preset,
             cmd_player_delete_eq_preset,
+            cmd_player_set_eq_mode,
+            cmd_player_set_parametric_eq,
+            cmd_player_save_parametric_preset,
+            cmd_player_delete_parametric_preset,
+            cmd_player_import_autoeq,
+            cmd_player_list_autoeq_presets,
+            cmd_player_get_signal_path,
+            cmd_player_search_autoeq_db,
+            cmd_player_fetch_autoeq_profile,
             cmd_player_get_audio_prefs,
             cmd_player_set_audio_prefs,
             cmd_player_set_playback_speed,
