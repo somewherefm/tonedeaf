@@ -37,14 +37,16 @@ const CASE_D = 14.6;
 const BASE_W = 1.04;
 const GAP = 0.16;
 const BOARD_H = 1.45;
-const ROW_GAP = 4.2;
+const ROW_GAP = 4.6;
 const ROW_PITCH = CASE_H + BOARD_H + ROW_GAP;
-const DIVIDER_W = 0.35;
-const DIVIDER_GAP = 0.4;
+const DIVIDER_W = 0.24;
+const DIVIDER_GAP = 0.55;
 const MIN_ROWS = 3;
-const CLEAR_Z = CASE_D + 1.4;
+const CLEAR_Z = CASE_D + 2.0;
 const SPRING_K = 170;
 const SPRING_C = 20;
+const BASE_CAM_DIST = 82;
+const CAM_FOV = 32;
 
 const SPINE_PX: [number, number] = [64, 512];
 
@@ -198,7 +200,7 @@ export default function LiteShelf3D({
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(theme.wallHex);
 
-    const camera = new THREE.PerspectiveCamera(32, 1, 1, 450);
+    const camera = new THREE.PerspectiveCamera(CAM_FOV, 1, 1, 450);
     const disposables: { dispose: () => void }[] = [];
     const track = <T extends { dispose: () => void }>(obj: T): T => {
       disposables.push(obj);
@@ -312,8 +314,11 @@ export default function LiteShelf3D({
       dividerYMap.clear();
 
       const aspect = Math.max(0.8, viewW / Math.max(1, viewH));
-      shelfWidth = Math.max(58, Math.min(118, aspect * 56));
-      const innerW = shelfWidth - 6;
+      const visH = 2 * BASE_CAM_DIST * Math.tan(THREE.MathUtils.degToRad(CAM_FOV / 2));
+      const visW = visH * aspect;
+      // Fit both left and right walnut bookcase walls cleanly inside the viewport (~5% margin)
+      shelfWidth = Math.max(46, Math.min(132, visW * 0.9));
+      const innerW = shelfWidth - 5.2;
 
       type RowToken =
         | { kind: "divider"; label: string; w: number }
@@ -348,19 +353,23 @@ export default function LiteShelf3D({
       if (cur.length > 0) rows.push(cur);
       while (rows.length < MIN_ROWS) rows.push([]);
 
-      totalHeight = rows.length * ROW_PITCH + BOARD_H + 8;
+      const roofBoardY = BOARD_H / 2 + CASE_H + ROW_GAP + BOARD_H / 2;
+      const topExtentY = roofBoardY + BOARD_H / 2 + 1.0;
+      const bottomExtentY = -(rows.length - 1) * ROW_PITCH - BOARD_H / 2 - 2.0;
+      totalHeight = topExtentY - bottomExtentY;
+      const wallCenterY = (topExtentY + bottomExtentY) / 2;
 
       // Bookcase back panel
-      const backGeo = track(new THREE.PlaneGeometry(shelfWidth + 4, totalHeight + 8));
+      const backGeo = track(new THREE.PlaneGeometry(shelfWidth + 3.2, totalHeight + 2));
       const backMesh = new THREE.Mesh(backGeo, backMat);
-      backMesh.position.set(0, -totalHeight / 2 + ROW_PITCH * 0.45, -CASE_D / 2 - 1.2);
+      backMesh.position.set(0, wallCenterY, -CASE_D / 2 - 1.2);
       shelfRoot.add(backMesh);
 
       // Bookcase side cheeks
-      const sideGeo = track(new RoundedBoxGeometry(2.4, totalHeight + 6, CASE_D + 3.5, 2, 0.35));
+      const sideGeo = track(new RoundedBoxGeometry(2.2, totalHeight + 1.5, CASE_D + 3.5, 2, 0.35));
       for (const sx of [-shelfWidth / 2 - 0.8, shelfWidth / 2 + 0.8]) {
         const side = new THREE.Mesh(sideGeo, woodMat);
-        side.position.set(sx, -totalHeight / 2 + ROW_PITCH * 0.45, 0.5);
+        side.position.set(sx, wallCenterY, 0.5);
         shelfRoot.add(side);
       }
 
@@ -368,6 +377,24 @@ export default function LiteShelf3D({
       const boardGeo = track(new RoundedBoxGeometry(shelfWidth + 1.2, BOARD_H, CASE_D + 3.6, 2, 0.3));
       const ledBarGeo = track(new THREE.BoxGeometry(innerW + 1, 0.24, 0.5));
       const brassCapGeo = track(new THREE.BoxGeometry(innerW + 1.6, 0.45, 0.9));
+
+      // Top ceiling walnut board + warm brass LED bar framing Row 0
+      const roofBoard = new THREE.Mesh(boardGeo, woodMat);
+      roofBoard.position.set(0, roofBoardY, 0.5);
+      shelfRoot.add(roofBoard);
+      if (theme.brass) {
+        const roofCap = new THREE.Mesh(brassCapGeo, brassMat);
+        roofCap.position.set(0, roofBoardY - BOARD_H / 2 - 0.16, CASE_D * 0.38);
+        shelfRoot.add(roofCap);
+      }
+      const roofLed = new THREE.Mesh(ledBarGeo, ledMat);
+      roofLed.position.set(0, roofBoardY - BOARD_H / 2 - 0.32, CASE_D * 0.38);
+      shelfRoot.add(roofLed);
+      if (theme.ledIntensity > 0) {
+        const roofPool = new THREE.PointLight(theme.ledColor, theme.ledIntensity * 14, 48, 1.5);
+        roofPool.position.set(0, roofBoardY - 1.8, CASE_D * 0.45);
+        shelfRoot.add(roofPool);
+      }
 
       rows.forEach((row, rIdx) => {
         const boardY = -rIdx * ROW_PITCH;
@@ -406,14 +433,14 @@ export default function LiteShelf3D({
               }),
             );
             const tabMesh = new THREE.Mesh(unitBoxGeo, divMat);
-            tabMesh.scale.set(DIVIDER_W + 0.08, CASE_H + 2.4, CASE_D + 1.8);
-            tabMesh.position.set(cursorX + tok.w / 2, shelfTopY + (CASE_H + 2.4) / 2, 0.8);
+            tabMesh.scale.set(DIVIDER_W, CASE_H + 1.0, CASE_D + 0.9);
+            tabMesh.position.set(cursorX + tok.w / 2, shelfTopY + (CASE_H + 1.0) / 2, 0.35);
             shelfRoot.add(tabMesh);
 
-            // Top front readable tab badge sticking up above cases
+            // Compact top tab badge rising cleanly above the case spines
             const badgeMesh = new THREE.Mesh(unitPlaneGeo, divMat);
-            badgeMesh.scale.set(3.2, 2.0, 1);
-            badgeMesh.position.set(cursorX + tok.w / 2, shelfTopY + CASE_H + 1.7, CASE_D / 2 + 0.8);
+            badgeMesh.scale.set(2.2, 1.35, 1);
+            badgeMesh.position.set(cursorX + tok.w / 2, shelfTopY + CASE_H + 0.85, CASE_D / 2 + 0.55);
             shelfRoot.add(badgeMesh);
 
             dividerYMap.set(tok.label, boardY);
@@ -478,9 +505,16 @@ export default function LiteShelf3D({
             coverTex = imgTex;
             coverMat.map = imgTex;
           }
+          // Subtle dark jewel-case bezel behind the cover art so turned cases feel crisp
+          const coverBezel = new THREE.Mesh(unitPlaneGeo, caseBodyMat);
+          coverBezel.scale.set(CASE_D * 0.99, CASE_H * 0.99, 1);
+          coverBezel.position.set(caseW / 2 + 0.012, 0, 0);
+          coverBezel.rotation.y = Math.PI / 2;
+          grp.add(coverBezel);
+
           const coverPlane = new THREE.Mesh(unitPlaneGeo, coverMat);
-          coverPlane.scale.set(CASE_D * 0.96, CASE_H * 0.96, 1);
-          coverPlane.position.set(caseW / 2 + 0.02, 0, 0);
+          coverPlane.scale.set(CASE_D * 0.94, CASE_H * 0.94, 1);
+          coverPlane.position.set(caseW / 2 + 0.025, 0, 0);
           coverPlane.rotation.y = Math.PI / 2;
           grp.add(coverPlane);
 
@@ -491,12 +525,13 @@ export default function LiteShelf3D({
           shadow.position.set(caseX, shelfTopY + 0.03, caseZ);
           shelfRoot.add(shadow);
 
-          // Invisible hit proxy linked back to slot
+          // Stationary hit proxy in shelfRoot so hovering never shifts hitbox under pointer
           const hitMesh = new THREE.Mesh(unitBoxGeo, shadowMat);
           hitMesh.visible = false;
+          hitMesh.position.set(caseX, caseY, caseZ);
           hitMesh.scale.set(caseW + GAP * 0.8, CASE_H, CASE_D);
           hitMesh.userData.slotIndex = slots.length;
-          grp.add(hitMesh);
+          shelfRoot.add(hitMesh);
           hitMeshes.push(hitMesh);
 
           const slot: CaseSlot = {
@@ -557,9 +592,9 @@ export default function LiteShelf3D({
     const pointer = new THREE.Vector2(-99, -99);
 
     const updateCamera = () => {
-      const baseDist = 86 / zoom;
-      camera.position.set(0, 6 - scrollY, baseDist);
-      camera.lookAt(0, 4 - scrollY - ROW_PITCH * 0.28, 0);
+      const baseDist = BASE_CAM_DIST / zoom;
+      camera.position.set(0, 6.2 - scrollY, baseDist);
+      camera.lookAt(0, 2.2 - scrollY, 0);
     };
 
     const resize = () => {
@@ -599,20 +634,28 @@ export default function LiteShelf3D({
       }
       updateCamera();
 
-      // Spring physics for hover slide-out + turn to show front cover
+      // Spring physics for hover slide-out + safe X clamping + turn to show front cover
+      const innerW = shelfWidth - 5.2;
+      const minSafeX = -innerW / 2 + CASE_D * 0.62;
+      const maxSafeX = innerW / 2 - CASE_D * 0.62;
+
       for (const s of slots) {
         const isHover = s === hoveredSlot;
         const tZ = isHover ? CLEAR_Z : s.baseZ;
-        const tRy = isHover && s.z > CASE_D * 0.65 ? -Math.PI / 2 + 0.22 : 0;
-        const tY = isHover ? s.baseY + 0.45 : s.baseY;
+        const tX = isHover ? Math.max(minSafeX, Math.min(maxSafeX, s.baseX)) : s.baseX;
+        const tRy = isHover && s.z > CASE_D * 0.6 ? -Math.PI / 2 + 0.22 : 0;
+        const tY = isHover ? s.baseY + 0.55 : s.baseY;
 
+        const ax = (tX - s.x) * SPRING_K - s.vx * SPRING_C;
         const az = (tZ - s.z) * SPRING_K - s.vz * SPRING_C;
         const ay = (tY - s.y) * SPRING_K - s.vy * SPRING_C;
         const ary = (tRy - s.ry) * SPRING_K - s.vry * SPRING_C;
 
+        s.vx += ax * dt;
         s.vz += az * dt;
         s.vy += ay * dt;
         s.vry += ary * dt;
+        s.x += s.vx * dt;
         s.z += s.vz * dt;
         s.y += s.vy * dt;
         s.ry += s.vry * dt;
@@ -623,6 +666,8 @@ export default function LiteShelf3D({
           s.vry = 0;
         }
         if (
+          Math.abs(tX - s.x) > 0.01 ||
+          Math.abs(s.vx) > 0.01 ||
           Math.abs(tZ - s.z) > 0.01 ||
           Math.abs(s.vz) > 0.01 ||
           Math.abs(tRy - s.ry) > 0.005 ||

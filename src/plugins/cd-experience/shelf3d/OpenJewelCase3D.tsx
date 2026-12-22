@@ -21,7 +21,6 @@ import { createRenderer } from "./gl";
 import {
   BOOKLET_FRAG,
   BOOKLET_VERT,
-  COPY_FRAG,
   DISC_FRAG,
   DISC_VERT,
   ROD_FRAG,
@@ -195,49 +194,42 @@ export function OpenJewelCase3D({
         type: THREE.HalfFloatType,
       }),
     );
-    const copyScene = new THREE.Scene();
-    const copyMat = track(
-      new THREE.ShaderMaterial({
-        vertexShader: SCREEN_VERT,
-        fragmentShader: COPY_FRAG,
-        uniforms: { tDiffuse: { value: null } },
-        depthTest: false,
-        depthWrite: false,
-      }),
-    );
-    copyScene.add(new THREE.Mesh(bakeGeo, copyMat));
-    void copyScene;
-
-    const glassUniforms = () => ({
-      uBehind: { value: behindTarget.texture },
-      uRoom: { value: roomTarget.texture },
-      uRoomSize: { value: ROOM_SIZE },
-      uProj: { value: camera.projectionMatrix },
-      uDepth: { value: 14.0 },
-      uIor: { value: IOR },
-      uAbsorb: { value: ABSORB },
-      uTint: { value: new THREE.Vector3(1, 1, 1) },
-      uResolution: { value: new THREE.Vector2(1, 1) },
-      uLight: { value: new THREE.Vector3(-0.3, 0.48, 1).normalize() },
-    });
 
     const rodMat = track(
       new THREE.ShaderMaterial({
         vertexShader: ROD_VERT,
         fragmentShader: ROD_FRAG,
-        uniforms: glassUniforms(),
-        transparent: true,
-        depthWrite: false,
+        uniforms: {
+          uBehind: { value: behindTarget.texture },
+          uRoom: { value: roomTarget.texture },
+          uRoomSize: { value: ROOM_SIZE },
+          uProj: { value: camera.projectionMatrix },
+          uDepth: { value: 14.0 },
+          uIor: { value: IOR },
+          uSamples: { value: 2 },
+          uAbsorb: { value: ABSORB },
+        },
+        transparent: false,
       }),
     );
     const sheetMat = track(
       new THREE.ShaderMaterial({
         vertexShader: SHEET_VERT,
         fragmentShader: SHEET_FRAG,
-        uniforms: glassUniforms(),
+        uniforms: {
+          uIor: { value: IOR },
+          uAbsorb: { value: ABSORB },
+        },
         transparent: true,
         depthWrite: false,
-        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 4,
+        blending: THREE.CustomBlending,
+        blendSrc: THREE.OneFactor,
+        blendDst: THREE.OneMinusSrcAlphaFactor,
+        blendSrcAlpha: THREE.ZeroFactor,
+        blendDstAlpha: THREE.OneFactor,
       }),
     );
 
@@ -309,11 +301,8 @@ export function OpenJewelCase3D({
         fragmentShader: DISC_FRAG,
         uniforms: {
           uArt: { value: coverTex },
-          uHasArt: { value: 0 },
-          uRoom: { value: roomTarget.texture },
-          uRoomSize: { value: ROOM_SIZE },
-          uLight: { value: new THREE.Vector3(-0.3, 0.48, 1).normalize() },
-          uSpin: { value: 0 },
+          uArtIn: { value: 16.2 },
+          uPrintOut: { value: 59.1 },
         },
         side: THREE.DoubleSide,
       }),
@@ -366,21 +355,33 @@ export function OpenJewelCase3D({
     redrawBooklet();
 
     const bookletGeo = track(new THREE.PlaneGeometry(BOOK_HALF * 2, BOOK_HALF * 2));
-    const bookletMat = track(
+    const bookFrontMat = track(
       new THREE.ShaderMaterial({
         vertexShader: BOOKLET_VERT,
         fragmentShader: BOOKLET_FRAG,
         uniforms: {
-          uPage: { value: bookletTex },
-          uCover: { value: coverTex },
-          uRoom: { value: roomTarget.texture },
-          uRoomSize: { value: ROOM_SIZE },
+          uArt: { value: coverTex },
+          uInside: { value: 0 },
         },
-        side: THREE.DoubleSide,
       }),
     );
-    const bookletMesh = new THREE.Mesh(bookletGeo, bookletMat);
-    bookletMesh.position.set(0, 0, BOOK_Z);
+    const bookFront = new THREE.Mesh(bookletGeo, bookFrontMat);
+    bookFront.position.set(0, 0, BOOK_Z + 0.05);
+    lidInner.add(bookFront);
+
+    const bookBackMat = track(
+      new THREE.ShaderMaterial({
+        vertexShader: BOOKLET_VERT,
+        fragmentShader: BOOKLET_FRAG,
+        uniforms: {
+          uArt: { value: bookletTex },
+          uInside: { value: 1 },
+        },
+      }),
+    );
+    const bookletMesh = new THREE.Mesh(bookletGeo, bookBackMat);
+    bookletMesh.position.set(0, 0, BOOK_Z - 0.05);
+    bookletMesh.rotation.y = Math.PI;
     lidInner.add(bookletMesh);
 
     // Load high-res cover art for both the disc label and booklet front cover
@@ -389,7 +390,6 @@ export function OpenJewelCase3D({
       if (disposed || !img) return;
       cg.drawImage(img, 0, 0, 512, 512);
       coverTex.needsUpdate = true;
-      discMat.uniforms.uHasArt.value = 1;
     });
 
     // Animation & orbit state
@@ -422,10 +422,7 @@ export function OpenJewelCase3D({
       const dist = Math.max(460, 680 / Math.max(0.95, camera.aspect * 0.85));
       camera.position.set(0, 0, dist);
       camera.updateProjectionMatrix();
-      rodMat.uniforms.uResolution.value.set(w * dpr, h * dpr);
-      sheetMat.uniforms.uResolution.value.set(w * dpr, h * dpr);
       rodMat.uniforms.uProj.value.copy(camera.projectionMatrix);
-      sheetMat.uniforms.uProj.value.copy(camera.projectionMatrix);
     };
 
     const getBookletCanvasPoint = (clientX: number, clientY: number): [number, number] | null => {
@@ -436,8 +433,8 @@ export function OpenJewelCase3D({
       const hits = raycaster.intersectObject(bookletMesh, false);
       if (hits.length === 0 || !hits[0].uv) return null;
       const uv = hits[0].uv;
-      // Because the booklet swings open 180deg, the inside face is horizontally mirrored in UV space
-      const x = (1 - uv.x) * 1024;
+      // bookBack is rotated Math.PI around Y so its front faces the user when opened
+      const x = uv.x * 1024;
       const y = (1 - uv.y) * 1024;
       return [x, y];
     };
@@ -578,15 +575,16 @@ export function OpenJewelCase3D({
       spinSpeed += (targetSpin - spinSpeed) * Math.min(1, dt * 3.5);
       spinAngle += spinSpeed * dt;
       discMesh.rotation.z = -spinAngle;
-      discMat.uniforms.uSpin.value = spinAngle;
 
       // Pass 1: render opaque interior (disc + booklet + backing plate) into offscreen target
       for (const m of glassMeshes) m.visible = false;
+      renderer.setClearColor(0x111218, 1);
       renderer.setRenderTarget(behindTarget);
       renderer.clear();
       renderer.render(scene, camera);
 
       // Pass 2: render full scene with refracting polycarbonate glass over behindTarget
+      renderer.setClearColor(0x000000, 0);
       renderer.setRenderTarget(null);
       for (const m of glassMeshes) m.visible = true;
       renderer.render(scene, camera);
