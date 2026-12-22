@@ -22,8 +22,10 @@ import { formatDurationMs } from "../core/format";
 import { useLibraryStore } from "../core/libraryStore";
 import { attemptedAutoFetchIds } from "../core/lyricsCache";
 import { usePlayerStore } from "../core/playerStore";
+import { isPluginEnabledInList, usePluginStore } from "../core/pluginStore";
 import { useThemeStore } from "../core/themeStore";
 import type { LyricsResult } from "../core/types";
+import { NowPlayingCdStage } from "../plugins/cd-experience/NowPlayingCdStage";
 import { CoverArt } from "./CoverArt";
 import { Slider } from "./CustomControls";
 
@@ -71,6 +73,28 @@ export function NowPlayingView() {
 
   const artworkAccent = useThemeStore((s) => s.artworkAccent);
   const currentAccent = useThemeStore((s) => s.currentAccent);
+  const plugins = usePluginStore((s) => s.plugins);
+  const cdPluginActive = isPluginEnabledInList(plugins, "cd-experience");
+
+  const [stageMode, setStageMode] = useState<"sleeve" | "cd" | "visualizer">(() => {
+    try {
+      const saved = localStorage.getItem("tonedeaf.nowPlayingStageMode");
+      if (saved === "cd" || saved === "visualizer") return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return "sleeve";
+  });
+  const effectiveStageMode = cdPluginActive ? stageMode : "sleeve";
+
+  const setPersistedStageMode = (next: "sleeve" | "cd" | "visualizer") => {
+    setStageMode(next);
+    try {
+      localStorage.setItem("tonedeaf.nowPlayingStageMode", next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const [draggingMs, setDraggingMs] = useState<number | null>(null);
   const [displayMs, setDisplayMs] = useState(0);
@@ -344,15 +368,52 @@ export function NowPlayingView() {
           showLyrics ? "grid-cols-1 lg:grid-cols-[minmax(0,400px)_1fr]" : "grid-cols-1"
         }`}
       >
-        {/* Left column: Artwork & Controls */}
+        {/* Left column: Artwork / CD Stage & Controls */}
         <div className="mx-auto flex w-full max-w-[360px] flex-col gap-5">
-          <div className="aspect-square w-full overflow-hidden rounded-xl shadow-[0_24px_60px_rgba(0,0,0,0.55)]">
-            <CoverArt
-              hash={syncedTrack?.cover_hash ?? null}
-              alt={syncedTrack?.album ?? "Now Playing"}
-              size={800}
+          {cdPluginActive && (
+            <div className="flex justify-center">
+              <div className="inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-black/40 p-1 text-[11px] font-medium backdrop-blur-sm">
+                {(
+                  [
+                    ["sleeve", "Sleeve"],
+                    ["cd", "CD"],
+                    ["visualizer", "Visualizer"],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setPersistedStageMode(val)}
+                    className={`cursor-pointer rounded-full px-3 py-1 transition-colors ${
+                      effectiveStageMode === val
+                        ? "bg-white/25 text-white"
+                        : "text-white/65 hover:text-white"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {effectiveStageMode === "sleeve" ? (
+            <div className="aspect-square w-full overflow-hidden rounded-xl shadow-[0_24px_60px_rgba(0,0,0,0.55)]">
+              <CoverArt
+                hash={syncedTrack?.cover_hash ?? null}
+                alt={syncedTrack?.album ?? "Now Playing"}
+                size={800}
+              />
+            </div>
+          ) : (
+            <NowPlayingCdStage
+              mode={effectiveStageMode}
+              track={syncedTrack ?? null}
+              isPlaying={isPlaying}
+              positionMs={effectivePos}
+              durationMs={durationMs}
             />
-          </div>
+          )}
 
           {/* Left-aligned title + artist/album + actions */}
           <div className="flex items-center justify-between gap-3">

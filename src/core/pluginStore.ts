@@ -1,27 +1,40 @@
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import { create } from "zustand";
 import type {
+  LocalPluginInspection,
   NetworkLogEntry,
   NetworkSettingsSnapshot,
   PluginDescriptor,
   SidebarItemContribution,
 } from "./types";
 
+export interface PendingPluginImport {
+  zipPath: string;
+  inspection: LocalPluginInspection;
+}
+
 interface PluginState {
   plugins: PluginDescriptor[];
   networkSettings: NetworkSettingsSnapshot;
   networkLog: NetworkLogEntry[];
+  pendingPluginImport: PendingPluginImport | null;
   loading: boolean;
   error: string | null;
 
   initPlugins: () => Promise<void>;
   refreshPlugins: () => Promise<void>;
   setPluginEnabled: (pluginId: string, enabled: boolean) => Promise<void>;
+  inspectLocalPlugin: () => Promise<void>;
+  confirmImportPendingPlugin: () => Promise<void>;
+  cancelPendingPluginImport: () => void;
+  removePlugin: (pluginId: string) => Promise<void>;
   refreshNetwork: () => Promise<void>;
   setOfflineMode: (enabled: boolean) => Promise<void>;
   setPluginAllowlist: (pluginId: string, hosts: string[]) => Promise<void>;
   refreshNetworkLog: () => Promise<void>;
   clearNetworkLog: () => Promise<void>;
+  clearError: () => void;
 }
 
 export function getEnabledSidebarItems(
@@ -50,6 +63,7 @@ export const usePluginStore = create<PluginState>((set, get) => ({
     plugin_allowlists: {},
   },
   networkLog: [],
+  pendingPluginImport: null,
   loading: false,
   error: null,
 
@@ -76,6 +90,56 @@ export const usePluginStore = create<PluginState>((set, get) => ({
       const plugins = await invoke<PluginDescriptor[]>("cmd_set_plugin_enabled", {
         pluginId,
         enabled,
+      });
+      set({ plugins, loading: false });
+    } catch (e) {
+      set({ error: String(e), loading: false });
+    }
+  },
+
+  inspectLocalPlugin: async () => {
+    set({ error: null });
+    try {
+      const selected = await open({
+        multiple: false,
+        title: "Import Tonedeaf Plugin (.tdplugin)",
+        filters: [{ name: "Tonedeaf Plugin", extensions: ["tdplugin", "zip"] }],
+      });
+      if (!selected || typeof selected !== "string") return;
+      const inspection = await invoke<LocalPluginInspection>(
+        "cmd_inspect_local_plugin",
+        { zipPath: selected },
+      );
+      set({ pendingPluginImport: { zipPath: selected, inspection } });
+    } catch (e) {
+      set({ error: String(e) });
+    }
+  },
+
+  confirmImportPendingPlugin: async () => {
+    const pending = get().pendingPluginImport;
+    if (!pending) return;
+    set({ loading: true, error: null });
+    try {
+      const plugins = await invoke<PluginDescriptor[]>("cmd_import_local_plugin", {
+        zipPath: pending.zipPath,
+      });
+      set({ plugins, pendingPluginImport: null, loading: false });
+      await get().refreshNetwork();
+    } catch (e) {
+      set({ error: String(e), loading: false, pendingPluginImport: null });
+    }
+  },
+
+  cancelPendingPluginImport: () => {
+    set({ pendingPluginImport: null });
+  },
+
+  removePlugin: async (pluginId) => {
+    set({ loading: true, error: null });
+    try {
+      const plugins = await invoke<PluginDescriptor[]>("cmd_remove_plugin", {
+        pluginId,
       });
       set({ plugins, loading: false });
     } catch (e) {
@@ -138,4 +202,6 @@ export const usePluginStore = create<PluginState>((set, get) => ({
       set({ error: String(e) });
     }
   },
+
+  clearError: () => set({ error: null }),
 }));

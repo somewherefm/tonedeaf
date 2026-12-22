@@ -20,8 +20,8 @@ use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
 use std::collections::VecDeque;
-use std::f32::consts::FRAC_PI_2;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::f32::consts::{FRAC_PI_2, PI};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -61,6 +61,8 @@ enum EngineCommand {
     SetExclusiveMode(bool),
     Shutdown,
 }
+
+pub(crate) const SPECTRUM_FFT_SIZE: usize = 512;
 
 pub(crate) struct SharedAudioState {
     status: AtomicU8,
@@ -106,6 +108,8 @@ pub(crate) struct SharedAudioState {
     live_cancel: Mutex<Option<Arc<AtomicBool>>>,
     cloud_buffering: Arc<AtomicBool>,
     cloud_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    spectrum_samples: Box<[AtomicU32; SPECTRUM_FFT_SIZE]>,
+    spectrum_write_idx: AtomicUsize,
 }
 
 impl SharedAudioState {
@@ -281,6 +285,8 @@ impl RustAudioEngine {
             live_cancel: Mutex::new(None),
             cloud_buffering: Arc::new(AtomicBool::new(false)),
             cloud_cancel: Mutex::new(None),
+            spectrum_samples: Box::new(std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits()))),
+            spectrum_write_idx: AtomicUsize::new(0),
         });
 
         let shared_clone = Arc::clone(&shared);
@@ -528,6 +534,21 @@ impl AudioBackend for RustAudioEngine {
         self.shared.exclusive_mode.store(enabled, Ordering::Release);
         let _ = self.tx.send(EngineCommand::SetExclusiveMode(enabled));
         Ok(())
+    }
+
+    fn spectrum_bands(&self, band_count: usize) -> Vec<f32> {
+        let count = band_count.clamp(8, 64);
+        if self.shared.status_enum() != PlaybackStatus::Playing {
+            return vec![0.0; count];
+        }
+        let sr = self.shared.device_sample_rate.load(Ordering::Acquire).max(8_000) as f32;
+        let write_idx = self.shared.spectrum_write_idx.load(Ordering::Acquire);
+        let mut ring = [0.0f32; SPECTRUM_FFT_SIZE];
+        for (i, slot) in ring.iter_mut().enumerate() {
+            let pos = (write_idx + i) & (SPECTRUM_FFT_SIZE - 1);
+            *slot = f32::from_bits(self.shared.spectrum_samples[pos].load(Ordering::Relaxed));
+        }
+        compute_spectrum_bands(&ring, sr, count)
     }
 
     fn signal_path(&self) -> SignalPathSnapshot {
@@ -946,6 +967,7 @@ pub(crate) fn fill_output_f32(
 
     let mut frames_in_current_track = 0u64;
     let mut hit_limiter = false;
+    let mut spec_idx = shared.spectrum_write_idx.load(Ordering::Relaxed);
     for out_frame in data.chunks_exact_mut(out_channels) {
         if *current_gain < target_vol {
             *current_gain = (*current_gain + ramp_step).min(target_vol);
@@ -1015,8 +1037,12 @@ pub(crate) fn fill_output_f32(
             [0.0, 0.0]
         };
 
+        let mono = (sample[0] + sample[1]) * 0.5;
+        shared.spectrum_samples[spec_idx & (SPECTRUM_FFT_SIZE - 1)]
+            .store(mono.to_bits(), Ordering::Relaxed);
+        spec_idx = spec_idx.wrapping_add(1);
         match out_channels {
-            1 => out_frame[0] = (sample[0] + sample[1]) * 0.5,
+            1 => out_frame[0] = mono,
             2 => {
                 out_frame[0] = sample[0];
                 out_frame[1] = sample[1];
@@ -1030,6 +1056,9 @@ pub(crate) fn fill_output_f32(
             }
         }
     }
+    shared
+        .spectrum_write_idx
+        .store(spec_idx, Ordering::Release);
     shared.limiter_active.store(hit_limiter, Ordering::Release);
 
     if frames_in_current_track > 0 {
@@ -2039,6 +2068,8 @@ mod tests {
             live_cancel: Mutex::new(None),
             cloud_buffering: Arc::new(AtomicBool::new(false)),
             cloud_cancel: Mutex::new(None),
+            spectrum_samples: Box::new(std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits()))),
+            spectrum_write_idx: AtomicUsize::new(0),
         });
 
         let (mut prod, mut cons) = rtrb::RingBuffer::<StereoFrame>::new(32);
@@ -2081,4 +2112,113 @@ mod tests {
         assert!((out[0] - 0.1).abs() < 1e-5);
         assert!((out[4] - 0.3).abs() < 1e-5);
     }
+
+    #[test]
+    fn spectrum_fft_detects_1khz_sine_peak() {
+        let sr = 48_000.0f32;
+        let freq = 1_000.0f32;
+        let mut samples = [0.0f32; SPECTRUM_FFT_SIZE];
+        for (i, s) in samples.iter_mut().enumerate() {
+            *s = (2.0 * PI * freq * i as f32 / sr).sin() * 0.8;
+        }
+        let bands = compute_spectrum_bands(&samples, sr, 32);
+        assert_eq!(bands.len(), 32);
+        let (peak_idx, &peak_val) = bands
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+            .unwrap();
+        assert!(peak_val > 0.6, "expected strong 1kHz peak, got {peak_val}");
+        assert!(
+            (14..=22).contains(&peak_idx),
+            "expected 1kHz peak in mid band (14..=22), got {peak_idx}"
+        );
+        assert!(bands[0] < 0.25, "expected low DC/sub-bass band, got {}", bands[0]);
+        assert!(bands[31] < 0.25, "expected low high-freq band, got {}", bands[31]);
+    }
+}
+
+/// Computes `band_count` logarithmically spaced magnitude bins (0.0..=1.0) from a
+/// time-domain mono buffer of length `SPECTRUM_FFT_SIZE`.
+fn compute_spectrum_bands(samples: &[f32; SPECTRUM_FFT_SIZE], sample_rate: f32, band_count: usize) -> Vec<f32> {
+    let n = SPECTRUM_FFT_SIZE;
+    let mut re = [0.0f32; SPECTRUM_FFT_SIZE];
+    let mut im = [0.0f32; SPECTRUM_FFT_SIZE];
+    for i in 0..n {
+        let hann = 0.5 * (1.0 - ((2.0 * PI * i as f32) / (n - 1) as f32).cos());
+        re[i] = samples[i] * hann;
+    }
+
+    // In-place radix-2 Cooley-Tukey bit-reversal permutation.
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while (j & bit) != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+        }
+    }
+
+    let mut len = 2usize;
+    while len <= n {
+        let half = len >> 1;
+        let angle = -2.0 * PI / len as f32;
+        let wlen_re = angle.cos();
+        let wlen_im = angle.sin();
+        let mut start = 0usize;
+        while start < n {
+            let mut w_re = 1.0f32;
+            let mut w_im = 0.0f32;
+            for k in 0..half {
+                let u_re = re[start + k];
+                let u_im = im[start + k];
+                let v_re = re[start + k + half] * w_re - im[start + k + half] * w_im;
+                let v_im = re[start + k + half] * w_im + im[start + k + half] * w_re;
+                re[start + k] = u_re + v_re;
+                im[start + k] = u_im + v_im;
+                re[start + k + half] = u_re - v_re;
+                im[start + k + half] = u_im - v_im;
+                let next_re = w_re * wlen_re - w_im * wlen_im;
+                w_im = w_re * wlen_im + w_im * wlen_re;
+                w_re = next_re;
+            }
+            start += len;
+        }
+        len <<= 1;
+    }
+
+    let half_n = n / 2;
+    let inv_norm = 4.0 / n as f32; // compensates for Hann window coherent gain (~0.5)
+    let mut mags = [0.0f32; SPECTRUM_FFT_SIZE / 2];
+    for k in 0..half_n {
+        mags[k] = (re[k] * re[k] + im[k] * im[k]).sqrt() * inv_norm;
+    }
+
+    let min_hz = 35.0f32;
+    let max_hz = (sample_rate * 0.45).min(16_000.0).max(min_hz + 100.0);
+    let log_ratio = (max_hz / min_hz).ln();
+    let hz_per_bin = sample_rate / n as f32;
+
+    let mut out = Vec::with_capacity(band_count);
+    for b in 0..band_count {
+        let f0 = min_hz * (log_ratio * b as f32 / band_count as f32).exp();
+        let f1 = min_hz * (log_ratio * (b + 1) as f32 / band_count as f32).exp();
+        let bin0 = ((f0 / hz_per_bin).floor() as usize).clamp(1, half_n - 1);
+        let bin1 = ((f1 / hz_per_bin).ceil() as usize).clamp(bin0 + 1, half_n);
+
+        let mut peak = 0.0f32;
+        for &m in &mags[bin0..bin1] {
+            if m > peak {
+                peak = m;
+            }
+        }
+        let db = 20.0 * peak.max(1e-5).log10();
+        let norm = ((db + 65.0) / 65.0).clamp(0.0, 1.0);
+        out.push(norm);
+    }
+    out
 }

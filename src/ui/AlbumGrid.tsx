@@ -5,8 +5,10 @@ import { useContextMenuStore } from "../core/contextMenuStore";
 import { useGdriveStore } from "../core/gdriveStore";
 import { useLibraryStore } from "../core/libraryStore";
 import { usePlayerStore } from "../core/playerStore";
+import { isPluginEnabledInList, usePluginStore } from "../core/pluginStore";
 import { useThemeStore } from "../core/themeStore";
 import type { AlbumSort, AlbumSummary } from "../core/types";
+import { CdShelfView } from "../plugins/cd-experience/CdShelfView";
 import { CoverArt } from "./CoverArt";
 import { CustomSelect } from "./CustomControls";
 
@@ -31,9 +33,28 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
   const openAlbumMenu = useContextMenuStore((s) => s.openAlbumMenu);
   const gdriveSyncing = useGdriveStore((s) => s.syncing);
   const syncDriveNow = useGdriveStore((s) => s.syncNow);
+  const plugins = usePluginStore((s) => s.plugins);
+  const cdPluginActive = isPluginEnabledInList(plugins, "cd-experience");
 
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [gdrivePinnedOnly, setGdrivePinnedOnly] = useState(false);
+  const [albumViewMode, setAlbumViewMode] = useState<"grid" | "shelf">(() => {
+    try {
+      return localStorage.getItem("tonedeaf.cdShelfMode") === "shelf" ? "shelf" : "grid";
+    } catch {
+      return "grid";
+    }
+  });
+  const effectiveViewMode = cdPluginActive ? albumViewMode : "grid";
+
+  const setPersistedViewMode = (next: "grid" | "shelf") => {
+    setAlbumViewMode(next);
+    try {
+      localStorage.setItem("tonedeaf.cdShelfMode", next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const hasCloudAlbums = useMemo(
     () => albums.some((a) => a.source_kind !== "local"),
@@ -266,18 +287,53 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
             />
           )}
 
-          <button
-            type="button"
-            onClick={() => setDensity(density === "comfortable" ? "compact" : "comfortable")}
-            className="rounded-lg border px-2.5 py-1 text-xs font-medium"
-            style={{
-              backgroundColor: "var(--bg-surface)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            {density === "comfortable" ? "Comfortable" : "Compact"}
-          </button>
+          {cdPluginActive && (
+            <div
+              className="flex items-center rounded-lg border p-0.5 text-xs"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setPersistedViewMode("grid")}
+                className="cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors"
+                style={{
+                  backgroundColor: effectiveViewMode === "grid" ? "var(--accent)" : "transparent",
+                  color: effectiveViewMode === "grid" ? "var(--accent-foreground)" : "var(--text-secondary)",
+                }}
+              >
+                Grid
+              </button>
+              <button
+                type="button"
+                onClick={() => setPersistedViewMode("shelf")}
+                className="cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors"
+                style={{
+                  backgroundColor: effectiveViewMode === "shelf" ? "var(--accent)" : "transparent",
+                  color: effectiveViewMode === "shelf" ? "var(--accent-foreground)" : "var(--text-secondary)",
+                }}
+              >
+                CD Shelf
+              </button>
+            </div>
+          )}
+
+          {effectiveViewMode === "grid" && (
+            <button
+              type="button"
+              onClick={() => setDensity(density === "comfortable" ? "compact" : "comfortable")}
+              className="rounded-lg border px-2.5 py-1 text-xs font-medium"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              {density === "comfortable" ? "Comfortable" : "Compact"}
+            </button>
+          )}
         </div>
       </div>
 
@@ -299,6 +355,14 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
             Show All
           </button>
         </div>
+      ) : effectiveViewMode === "shelf" ? (
+        <CdShelfView
+          albums={displayedAlbums}
+          sortMode={mode === "recent" ? "recent" : albumSort}
+          onOpenAlbum={(id) => void openAlbum(id)}
+          onPlayAlbum={(id) => void playAlbum(id, false)}
+          onAlbumContextMenu={(e, id, title) => openAlbumMenu(e, id, title)}
+        />
       ) : (
         <div
           style={{

@@ -93,6 +93,10 @@
           "type": "string",
           "enum": ["clean", "tui", "retro-window"]
         },
+        "module": {
+          "type": "string",
+          "enum": ["online-radio", "cd-experience"]
+        },
         "tags": {
           "type": "array",
           "maxItems": 16,

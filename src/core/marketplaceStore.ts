@@ -1,11 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
+import { usePluginStore } from "./pluginStore";
 import { useSkinStore } from "./skinStore";
 import type {
   GithubRepoResolution,
   MarketplaceCatalogItem,
   MarketplaceCatalogResponse,
   MarketplaceEntry,
+  PluginDescriptor,
   SkinSummary,
 } from "./types";
 
@@ -26,29 +28,45 @@ interface MarketplaceState {
   fetchCatalog: (forceRefresh?: boolean) => Promise<void>;
   installSkin: (entry: MarketplaceEntry) => Promise<SkinSummary | null>;
   removeInstalledSkin: (skinId: string) => Promise<void>;
+  installPlugin: (entry: MarketplaceEntry) => Promise<PluginDescriptor[] | null>;
+  removeInstalledPlugin: (pluginId: string) => Promise<void>;
   resolveGithubRepo: (repoUrl: string) => Promise<void>;
   confirmGithubRepoInstall: () => Promise<void>;
   cancelGithubRepoInstall: () => Promise<void>;
   setIndexUrl: (url: string) => Promise<void>;
-  syncInstalledBadges: (skins: SkinSummary[]) => void;
+  syncInstalledBadges: (skins: SkinSummary[], plugins?: PluginDescriptor[]) => void;
   clearError: () => void;
 }
 
-function updateItemsWithInstalledSkins(
+function updateItemsWithInstalled(
   items: MarketplaceCatalogItem[],
   skins: SkinSummary[],
+  plugins: PluginDescriptor[],
 ): MarketplaceCatalogItem[] {
   const skinVersionMap = new Map(skins.map((s) => [s.id, s.version]));
+  const pluginVersionMap = new Map(plugins.map((p) => [p.id, p.version]));
   return items.map((item) => {
-    if (item.entry.type !== "skin") return item;
-    const installedVer = skinVersionMap.get(item.entry.id) ?? null;
-    return {
-      ...item,
-      installed: installedVer !== null,
-      installed_version: installedVer,
-      update_available:
-        installedVer !== null && installedVer.trim() !== item.entry.version.trim(),
-    };
+    if (item.entry.type === "skin") {
+      const installedVer = skinVersionMap.get(item.entry.id) ?? null;
+      return {
+        ...item,
+        installed: installedVer !== null,
+        installed_version: installedVer,
+        update_available:
+          installedVer !== null && installedVer.trim() !== item.entry.version.trim(),
+      };
+    }
+    if (item.entry.type === "plugin") {
+      const installedVer = pluginVersionMap.get(item.entry.id) ?? null;
+      return {
+        ...item,
+        installed: installedVer !== null,
+        installed_version: installedVer,
+        update_available:
+          installedVer !== null && installedVer.trim() !== item.entry.version.trim(),
+      };
+    }
+    return item;
   });
 }
 
@@ -109,7 +127,36 @@ export const useMarketplaceStore = create<MarketplaceState>((set, get) => ({
 
   removeInstalledSkin: async (skinId) => {
     await useSkinStore.getState().removeSkin(skinId);
-    get().syncInstalledBadges(useSkinStore.getState().skins);
+    get().syncInstalledBadges(
+      useSkinStore.getState().skins,
+      usePluginStore.getState().plugins,
+    );
+  },
+
+  installPlugin: async (entry) => {
+    set({ installingId: entry.id, error: null });
+    try {
+      const plugins = await invoke<PluginDescriptor[]>(
+        "cmd_marketplace_install_plugin",
+        { entry },
+      );
+      await usePluginStore.getState().refreshPlugins();
+      await usePluginStore.getState().refreshNetwork();
+      get().syncInstalledBadges(useSkinStore.getState().skins, plugins);
+      set({ installingId: null });
+      return plugins;
+    } catch (e) {
+      set({ error: String(e), installingId: null });
+      return null;
+    }
+  },
+
+  removeInstalledPlugin: async (pluginId) => {
+    await usePluginStore.getState().removePlugin(pluginId);
+    get().syncInstalledBadges(
+      useSkinStore.getState().skins,
+      usePluginStore.getState().plugins,
+    );
   },
 
   resolveGithubRepo: async (repoUrl) => {
@@ -175,8 +222,11 @@ export const useMarketplaceStore = create<MarketplaceState>((set, get) => ({
     }
   },
 
-  syncInstalledBadges: (skins) => {
-    set((s) => ({ items: updateItemsWithInstalledSkins(s.items, skins) }));
+  syncInstalledBadges: (skins, plugins) => {
+    const resolvedPlugins = plugins ?? usePluginStore.getState().plugins;
+    set((s) => ({
+      items: updateItemsWithInstalled(s.items, skins, resolvedPlugins),
+    }));
   },
 
   clearError: () => set({ error: null }),

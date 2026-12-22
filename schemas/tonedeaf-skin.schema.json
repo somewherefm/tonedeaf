@@ -93,7 +93,7 @@
           },
           "type": {
             "type": "string",
-            "enum": ["enum", "boolean", "range", "color"]
+            "enum": ["enum", "select", "boolean", "range", "color"]
           },
           "default": {
             "type": ["string", "boolean", "number"]
@@ -126,6 +126,7 @@
         "text-primary": { "type": "string", "maxLength": 64 },
         "text-secondary": { "type": "string", "maxLength": 64 },
         "accent": { "type": "string", "maxLength": 64 },
+        "accent-foreground": { "type": "string", "maxLength": 64 },
         "accent-soft": { "type": "string", "maxLength": 64 },
         "border-width": { "type": "string", "maxLength": 32 },
         "radius-card": { "type": "string", "maxLength": 32 },
@@ -133,7 +134,24 @@
         "shadow-card": { "type": "string", "maxLength": 96 },
         "font-sans": { "type": "string", "maxLength": 128 },
         "font-mono": { "type": "string", "maxLength": 128 },
-        "grain-opacity": { "type": "string", "maxLength": 16 }
+        "grain-opacity": { "type": "string", "maxLength": 16 },
+        "rw-desktop": { "type": "string", "maxLength": 64 },
+        "rw-bar": { "type": "string", "maxLength": 64 },
+        "rw-bar-ink": { "type": "string", "maxLength": 64 },
+        "rw-bar-muted": { "type": "string", "maxLength": 64 },
+        "rw-bar-elevated": { "type": "string", "maxLength": 64 },
+        "rw-bar-border": { "type": "string", "maxLength": 64 },
+        "rw-win-bg": { "type": "string", "maxLength": 64 },
+        "rw-win-card": { "type": "string", "maxLength": 64 },
+        "rw-win-border": { "type": "string", "maxLength": 64 },
+        "rw-win-inner-border": { "type": "string", "maxLength": 64 },
+        "rw-win-highlight": { "type": "string", "maxLength": 64 },
+        "rw-win-shadow": { "type": "string", "maxLength": 64 },
+        "rw-titlebar-from": { "type": "string", "maxLength": 64 },
+        "rw-titlebar-to": { "type": "string", "maxLength": 64 },
+        "rw-titlebar-ink": { "type": "string", "maxLength": 64 },
+        "rw-star": { "type": "string", "maxLength": 64 },
+        "rw-dot": { "type": "string", "maxLength": 64 }
       }
     }
   }

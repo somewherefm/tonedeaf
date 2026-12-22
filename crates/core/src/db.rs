@@ -28,6 +28,8 @@ pub struct AlbumSummary {
     pub total_duration_ms: i64,
     pub source_kind: String,
     pub is_pinned_offline: bool,
+    #[serde(default)]
+    pub play_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -838,6 +840,7 @@ fn map_album_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AlbumSummary> {
         total_duration_ms: r.get(7)?,
         source_kind: r.get(8)?,
         is_pinned_offline: r.get::<_, i64>(9)? != 0,
+        play_count: r.get::<_, i64>(10).unwrap_or(0),
     })
 }
 
@@ -866,7 +869,8 @@ pub fn get_albums(
                      AND SUM(CASE WHEN t.source_kind != 'local' AND NOT (COALESCE(cce.is_pinned, 0) = 1 AND COALESCE(cce.is_complete, 0) = 1) THEN 1 ELSE 0 END) = 0
                     THEN 1
                     ELSE 0
-                END AS is_pinned_offline
+                END AS is_pinned_offline,
+                COALESCE(SUM(t.play_count), 0) AS play_count
          FROM albums al
          JOIN artists ar ON ar.id = al.artist_id
          JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
@@ -924,7 +928,8 @@ pub fn get_album_detail(conn: &Connection, album_id: i64) -> Result<Option<Album
                      AND SUM(CASE WHEN t.source_kind != 'local' AND NOT (COALESCE(cce.is_pinned, 0) = 1 AND COALESCE(cce.is_complete, 0) = 1) THEN 1 ELSE 0 END) = 0
                     THEN 1
                     ELSE 0
-                END AS is_pinned_offline
+                END AS is_pinned_offline,
+                COALESCE(SUM(t.play_count), 0) AS play_count
          FROM albums al
          JOIN artists ar ON ar.id = al.artist_id
          LEFT JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
@@ -1042,7 +1047,8 @@ pub fn get_artist_detail(
                      AND SUM(CASE WHEN t.source_kind != 'local' AND NOT (COALESCE(cce.is_pinned, 0) = 1 AND COALESCE(cce.is_complete, 0) = 1) THEN 1 ELSE 0 END) = 0
                     THEN 1
                     ELSE 0
-                END AS is_pinned_offline
+                END AS is_pinned_offline,
+                COALESCE(SUM(t.play_count), 0) AS play_count
          FROM albums al
          JOIN artists ar ON ar.id = al.artist_id
          JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
@@ -1174,7 +1180,8 @@ pub fn get_home_feed(conn: &Connection) -> Result<HomeFeed, CoreError> {
                      AND SUM(CASE WHEN t.source_kind != 'local' AND NOT (COALESCE(cce.is_pinned, 0) = 1 AND COALESCE(cce.is_complete, 0) = 1) THEN 1 ELSE 0 END) = 0
                     THEN 1
                     ELSE 0
-                END AS is_pinned_offline
+                END AS is_pinned_offline,
+                COALESCE(SUM(t.play_count), 0) AS play_count
          FROM albums al
          JOIN artists ar ON ar.id = al.artist_id
          JOIN tracks t ON t.album_id = al.id AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
@@ -1400,7 +1407,8 @@ pub fn search_library(
                      AND SUM(CASE WHEN t.source_kind != 'local' AND NOT (COALESCE(cce.is_pinned, 0) = 1 AND COALESCE(cce.is_complete, 0) = 1) THEN 1 ELSE 0 END) = 0
                     THEN 1
                     ELSE 0
-                END AS is_pinned_offline
+                END AS is_pinned_offline,
+                COALESCE(SUM(t.play_count), 0) AS play_count
          FROM matched f
          JOIN tracks t ON t.id = f.rowid AND t.is_missing = 0 AND {NOT_SHADOWED_BY_LOCAL_SQL}
          JOIN albums al ON al.id = t.album_id

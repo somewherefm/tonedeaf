@@ -69,3 +69,13 @@ Run this checklist on the **Clean** skin before merging any milestone branch int
 - [x] **AutoEq DB** downloads and caches the `jaakkopasanen/AutoEq` index, searches IEM/headphone models, applies presets into Parametric EQ, and continues working offline for cached index & presets.
 - [x] Importing or pasting an AutoEq `.txt` file applies bands and preamp cleanly; **Copy** exports standard Equalizer APO `.txt` text.
 - [x] Enabling **WASAPI Exclusive Mode (Bit-Perfect)** bypasses the Windows mixer and switches DAC sample rate to match the playing track (showing `WASAPI Exclusive` and `Bit-Perfect` when EQ/RG/Speed are flat/bypassed), or falls back cleanly to shared mode with `WASAPI Shared (Exclusive unavailable)`.
+
+## 11. Modular Skins, Installable Plugins & CD Shelf / Visualizer
+- [ ] **Default Clean** is the only built-in skin in `Settings → Appearance` (keeping Light/Dark mode and its 5 colour palettes: Default Clean, Rose Pine, Catppuccin, Gruvbox, Tokyo Night).
+- [ ] In `Settings → Add-ons`, **Google Drive Cloud Library** is the only built-in toggleable integration; uninstalled plugins do not appear here.
+- [ ] In `Settings → Marketplace → Skins`, `Spotify TUI` and `Cupid Retro` appear with `Verified` badges, install cleanly with SHA-256 verification, apply properly, and can be uninstalled.
+- [ ] In `Settings → Marketplace → Plugins`, `Online Radio` and `CD Shelf & Visualizer` appear with `Verified` badges, install cleanly, and show up in `Installed` / `Settings → Add-ons` with an **Uninstall** button.
+- [ ] Installing a local `.tdplugin` file via **Install Plugin File…** shows the First-Install Warning modal before installing.
+- [ ] With **CD Shelf & Visualizer** installed, `Albums` shows a `Grid | CD Shelf` toggle: wooden shelves, A–Z dividers & quick-jump bar, unplayed shrink-wrap sheen, hover slide-out, and Jewel-Case Inspection Modal (`Play Album` / `View Tracks` / `Esc`).
+- [ ] With **CD Shelf & Visualizer** installed, Fullscreen Now Playing shows a `Sleeve | CD | Visualizer` switcher: spinning printed CD (pauses when paused), 3D flip to iridescent optical data-side with track rings & glowing laser tracking playback progress, and live album-colored spectrum bar visualizer.
+- [ ] Uninstalling **CD Shelf & Visualizer** immediately hides the `Grid | CD Shelf` toggle and `Sleeve | CD | Visualizer` switcher.

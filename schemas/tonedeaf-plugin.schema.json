@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/somewherefm/tonedeaf/blob/main/schemas/tonedeaf-plugin.schema.json",
+  "title": "tonedeaf Plugin Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "author", "version", "description", "api_version", "module"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,47}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "api_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "module": {
+      "type": "string",
+      "enum": ["online-radio", "cd-experience"]
+    },
+    "default_allowed_hosts": {
+      "type": "array",
+      "maxItems": 32,
+      "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+    },
+    "contributions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sidebar_items": { "type": "array" },
+        "views": { "type": "array" },
+        "settings_sections": { "type": "array" },
+        "context_menu_actions": { "type": "array" },
+        "now_playing_badges": { "type": "array" }
+      }
+    }
+  }
+}

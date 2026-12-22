@@ -52,9 +52,9 @@ use tonedeaf_core::library::{
 };
 use tonedeaf_core::lyrics::{parse_lrc, resolve_local_lyrics, save_cached_lyrics, LyricsResult};
 use tonedeaf_core::marketplace::{
-    download_and_verify_marketplace_skin, fetch_marketplace_catalog, resolve_github_repo_skin,
-    validate_https_url, GithubRepoResolution, MarketplaceCatalogResponse, MarketplaceEntry,
-    DEFAULT_MARKETPLACE_INDEX_URL,
+    download_and_verify_marketplace_plugin, download_and_verify_marketplace_skin,
+    fetch_marketplace_catalog, resolve_github_repo_skin, validate_https_url, GithubRepoResolution,
+    MarketplaceCatalogResponse, MarketplaceEntry, DEFAULT_MARKETPLACE_INDEX_URL,
 };
 use tonedeaf_core::metadata_edit::{
     apply_album_metadata_with_deferral, apply_track_metadata_db_only,
@@ -70,14 +70,14 @@ use tonedeaf_core::playback::{
 };
 use tonedeaf_core::playlist_io::{export_playlist_m3u8, import_playlist_m3u8, M3uImportSummary};
 use tonedeaf_core::plugins::{
-    builtin_plugins, default_plugin_allowlists, PluginDescriptor, GOOGLE_DRIVE_PLUGIN_ID,
-    ONLINE_RADIO_PLUGIN_ID,
+    default_plugin_allowlists, ingest_plugin_zip, inspect_plugin_zip, list_all_plugins,
+    load_installed_plugins, InstalledPluginRecord, LocalPluginInspection, PluginDescriptor,
+    GOOGLE_DRIVE_PLUGIN_ID, ONLINE_RADIO_PLUGIN_ID,
 };
 use tonedeaf_core::skins::{
-    build_builtin_cupid_retro_css, build_builtin_spotify_tui_css,
-    build_skin_css_with_placeholders, builtin_clean_skin_summary, builtin_cupid_retro_summary,
-    builtin_spotify_tui_summary, ingest_skin_zip, inspect_skin_zip, load_all_skins,
-    summary_from_record, CachedSkinRecord, LocalSkinInspection, SkinSummary,
+    build_skin_css_with_placeholders, builtin_clean_skin_summary, ingest_skin_zip,
+    inspect_skin_zip, load_all_skins, summary_from_record, CachedSkinRecord, LocalSkinInspection,
+    SkinSummary,
 };
 use tonedeaf_core::traits::{
     AudioDeviceInfo, EqMode, MediaMetadataSnapshot, ParametricBand, PlaybackStatus,
@@ -106,9 +106,11 @@ pub struct AppState {
     pub lyrics_dir: PathBuf,
     pub skins_dir: PathBuf,
     pub skins_cache_dir: PathBuf,
+    pub plugins_dir: PathBuf,
     pub marketplace_cache_dir: PathBuf,
     pub autoeq_cache_dir: PathBuf,
     pub skins_registry: Arc<Mutex<Vec<CachedSkinRecord>>>,
+    pub plugins_registry: Arc<Mutex<Vec<InstalledPluginRecord>>>,
     pub scanning: Arc<AtomicBool>,
     pub analyzing_loudness: Arc<AtomicBool>,
     pub audio: Arc<dyn AudioBackend>,
@@ -1292,45 +1294,6 @@ fn build_active_skin_payload(
         };
     }
 
-    if requested_skin == "spotify-tui" {
-        params
-            .entry("cover".to_string())
-            .or_insert_with(|| serde_json::json!("off"));
-        let (scheme_id, css_template, scheme_modes) =
-            build_builtin_spotify_tui_css(&requested_scheme);
-        return ActiveSkinPayload {
-            skin_id: "spotify-tui".to_string(),
-            scheme_id,
-            scheme_modes,
-            base_layout: "tui".to_string(),
-            params,
-            css_template,
-            asset_files: std::collections::HashMap::new(),
-            warnings,
-        };
-    }
-
-    if requested_skin == "cupid-retro" {
-        params
-            .entry("ornaments".to_string())
-            .or_insert_with(|| serde_json::json!(true));
-        params
-            .entry("dot_backdrop".to_string())
-            .or_insert_with(|| serde_json::json!(true));
-        let (scheme_id, css_template, scheme_modes) =
-            build_builtin_cupid_retro_css(&requested_scheme);
-        return ActiveSkinPayload {
-            skin_id: "cupid-retro".to_string(),
-            scheme_id,
-            scheme_modes,
-            base_layout: "retro-window".to_string(),
-            params,
-            css_template,
-            asset_files: std::collections::HashMap::new(),
-            warnings,
-        };
-    }
-
     if let Some(record) = registry.iter().find(|r| r.manifest.id == requested_skin) {
         for spec in &record.manifest.parameters {
             params
@@ -1387,11 +1350,7 @@ fn cmd_list_skins(state: State<'_, AppState>) -> Result<Vec<SkinSummary>, String
     let (records, _warnings) = load_all_skins(&state.skins_dir, &state.skins_cache_dir);
     let mut reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
     *reg = records;
-    let mut list = vec![
-        builtin_clean_skin_summary(),
-        builtin_spotify_tui_summary(),
-        builtin_cupid_retro_summary(),
-    ];
+    let mut list = vec![builtin_clean_skin_summary()];
     list.extend(reg.iter().map(summary_from_record));
     Ok(list)
 }
@@ -1413,11 +1372,7 @@ fn cmd_set_active_skin(
     params: Option<std::collections::HashMap<String, serde_json::Value>>,
 ) -> Result<ActiveSkinPayload, String> {
     let reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
-    if skin_id != "clean"
-        && skin_id != "spotify-tui"
-        && skin_id != "cupid-retro"
-        && !reg.iter().any(|r| r.manifest.id == skin_id)
-    {
+    if skin_id != "clean" && !reg.iter().any(|r| r.manifest.id == skin_id) {
         return Err(format!("Unknown skin '{}'", skin_id));
     }
     let conn = state.db.lock().map_err(|e| e.to_string())?;
@@ -1427,8 +1382,6 @@ fn cmd_set_active_skin(
         write_str_setting(&conn, "active_skin_scheme", &scheme)?;
     } else if skin_id == "clean" {
         write_str_setting(&conn, "active_skin_scheme", "default")?;
-    } else if skin_id == "spotify-tui" {
-        write_str_setting(&conn, "active_skin_scheme", "rose-pine")?;
     } else if let Some(record) = reg.iter().find(|r| r.manifest.id == skin_id) {
         if let Some(first_scheme) = record.manifest.schemes.first() {
             write_str_setting(&conn, "active_skin_scheme", &first_scheme.id)?;
@@ -1485,7 +1438,7 @@ fn cmd_import_local_skin(
 
 #[tauri::command]
 fn cmd_remove_skin(state: State<'_, AppState>, skin_id: String) -> Result<(), String> {
-    if skin_id == "clean" || skin_id == "spotify-tui" || skin_id == "cupid-retro" {
+    if skin_id == "clean" {
         return Err("Cannot remove built-in skin".to_string());
     }
     let cache_subdir = state.skins_cache_dir.join(&skin_id);
@@ -1573,10 +1526,6 @@ async fn cmd_marketplace_fetch_catalog(
     let mut installed_skins = HashMap::new();
     let clean = builtin_clean_skin_summary();
     installed_skins.insert(clean.id, clean.version);
-    let tui = builtin_spotify_tui_summary();
-    installed_skins.insert(tui.id, tui.version);
-    let retro = builtin_cupid_retro_summary();
-    installed_skins.insert(retro.id, retro.version);
     {
         let reg = state.skins_registry.lock().map_err(|e| e.to_string())?;
         for rec in reg.iter() {
@@ -1585,8 +1534,12 @@ async fn cmd_marketplace_fetch_catalog(
     }
 
     let mut installed_plugins = HashMap::new();
-    for p in builtin_plugins(&HashMap::new()) {
-        installed_plugins.insert(p.id, p.version);
+    installed_plugins.insert(GOOGLE_DRIVE_PLUGIN_ID.to_string(), "1.4.0".to_string());
+    {
+        let reg = state.plugins_registry.lock().map_err(|e| e.to_string())?;
+        for rec in reg.iter() {
+            installed_plugins.insert(rec.manifest.id.clone(), rec.manifest.version.clone());
+        }
     }
 
     let cache_dir = state.marketplace_cache_dir.clone();
@@ -1608,6 +1561,147 @@ async fn cmd_marketplace_fetch_catalog(
     })
     .await
     .map_err(|e| format!("Marketplace task failed: {e}"))?
+}
+
+fn finalize_staged_plugin_install(
+    state: &AppState,
+    staged_file: &Path,
+    mut record: InstalledPluginRecord,
+) -> Result<Vec<PluginDescriptor>, String> {
+    std::fs::create_dir_all(&state.plugins_dir).map_err(|e| e.to_string())?;
+    let dest_zip = state
+        .plugins_dir
+        .join(format!("{}.tdplugin", record.manifest.id));
+    let same_file = match (
+        std::fs::canonicalize(staged_file),
+        std::fs::canonicalize(&dest_zip),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !same_file {
+        std::fs::copy(staged_file, &dest_zip).map_err(|e| e.to_string())?;
+    }
+    record.archive_path = dest_zip;
+
+    let plugin_id = record.manifest.id.clone();
+    let default_hosts = record.manifest.default_allowed_hosts.clone();
+    let all_records = {
+        let mut reg = state.plugins_registry.lock().map_err(|e| e.to_string())?;
+        reg.retain(|r| r.manifest.id != plugin_id);
+        reg.push(record);
+        reg.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
+        reg.clone()
+    };
+
+    if !default_hosts.is_empty() {
+        let snap = state.network_governor.snapshot();
+        if !snap.plugin_allowlists.contains_key(&plugin_id) {
+            state
+                .network_governor
+                .set_plugin_allowlist(&plugin_id, default_hosts);
+            let updated_snap = state.network_governor.snapshot();
+            if let Ok(json) = serde_json::to_string(&updated_snap.plugin_allowlists) {
+                if let Ok(conn) = state.db.lock() {
+                    let _ = set_setting(&conn, "plugin_host_allowlists", &json);
+                }
+            }
+        }
+    }
+
+    let mut map = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        read_plugin_enabled_map(&conn)
+    };
+    map.insert(plugin_id, true);
+    let json = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        set_setting(&conn, "plugin_enabled_map", &json).map_err(|e| e.to_string())?;
+    }
+    Ok(list_all_plugins(&all_records, &map))
+}
+
+#[tauri::command]
+fn cmd_inspect_local_plugin(zip_path: String) -> Result<LocalPluginInspection, String> {
+    inspect_plugin_zip(Path::new(&zip_path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cmd_import_local_plugin(
+    state: State<'_, AppState>,
+    zip_path: String,
+) -> Result<Vec<PluginDescriptor>, String> {
+    let src_path = Path::new(&zip_path);
+    let record = ingest_plugin_zip(src_path).map_err(|e| e.to_string())?;
+    finalize_staged_plugin_install(&state, src_path, record)
+}
+
+#[tauri::command]
+fn cmd_remove_plugin(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    plugin_id: String,
+) -> Result<Vec<PluginDescriptor>, String> {
+    if plugin_id == GOOGLE_DRIVE_PLUGIN_ID {
+        return Err("Cannot uninstall built-in integration.".to_string());
+    }
+    if plugin_id == ONLINE_RADIO_PLUGIN_ID {
+        let radio_running = state
+            .radio_session
+            .lock()
+            .map(|r| r.active_station.is_some())
+            .unwrap_or(false)
+            || state.audio.live_stream_state().active;
+        if radio_running {
+            stop_radio_session_inner(&app, &state);
+        }
+    }
+    let plugin_file = state.plugins_dir.join(format!("{plugin_id}.tdplugin"));
+    if plugin_file.exists() {
+        let _ = std::fs::remove_file(&plugin_file);
+    }
+    let zip_file = state.plugins_dir.join(format!("{plugin_id}.zip"));
+    if zip_file.exists() {
+        let _ = std::fs::remove_file(&zip_file);
+    }
+    let all_records = {
+        let mut reg = state.plugins_registry.lock().map_err(|e| e.to_string())?;
+        reg.retain(|r| r.manifest.id != plugin_id);
+        reg.clone()
+    };
+    let mut map = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        read_plugin_enabled_map(&conn)
+    };
+    map.remove(&plugin_id);
+    let json = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        set_setting(&conn, "plugin_enabled_map", &json).map_err(|e| e.to_string())?;
+    }
+    Ok(list_all_plugins(&all_records, &map))
+}
+
+#[tauri::command]
+async fn cmd_marketplace_install_plugin(
+    state: State<'_, AppState>,
+    entry: MarketplaceEntry,
+) -> Result<Vec<PluginDescriptor>, String> {
+    let gov = state.network_governor.clone();
+    let staging_dir = marketplace_staging_dir(&state.marketplace_cache_dir);
+    let app_version = env!("CARGO_PKG_VERSION").to_string();
+
+    let (record, staged_file) = tauri::async_runtime::spawn_blocking(move || {
+        download_and_verify_marketplace_plugin(&gov, &entry, &staging_dir, &app_version, false)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Marketplace plugin install failed: {e}"))??;
+
+    let res = finalize_staged_plugin_install(&state, &staged_file, record);
+    let _ = std::fs::remove_file(&staged_file);
+    res
 }
 
 #[tauri::command]
@@ -3069,11 +3163,30 @@ fn cmd_clear_network_log(state: State<'_, AppState>) {
     state.network_governor.clear_log();
 }
 
+fn is_plugin_installed_and_enabled(state: &AppState, plugin_id: &str) -> bool {
+    if plugin_id != GOOGLE_DRIVE_PLUGIN_ID {
+        let installed = state
+            .plugins_registry
+            .lock()
+            .map(|r| r.iter().any(|p| p.manifest.id == plugin_id))
+            .unwrap_or(false);
+        if !installed {
+            return false;
+        }
+    }
+    state
+        .db
+        .lock()
+        .map(|conn| is_plugin_enabled(&conn, plugin_id))
+        .unwrap_or(false)
+}
+
 #[tauri::command]
 fn cmd_list_plugins(state: State<'_, AppState>) -> Result<Vec<PluginDescriptor>, String> {
+    let reg = state.plugins_registry.lock().map_err(|e| e.to_string())?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     let map = read_plugin_enabled_map(&conn);
-    Ok(builtin_plugins(&map))
+    Ok(list_all_plugins(&reg, &map))
 }
 
 #[tauri::command]
@@ -3104,7 +3217,8 @@ fn cmd_set_plugin_enabled(
             stop_radio_session_inner(&app, &state);
         }
     }
-    Ok(builtin_plugins(&map))
+    let reg = state.plugins_registry.lock().map_err(|e| e.to_string())?;
+    Ok(list_all_plugins(&reg, &map))
 }
 
 fn build_gdrive_status(state: &AppState) -> Result<GdriveStatus, String> {
@@ -3715,11 +3829,8 @@ async fn cmd_radio_search(
     mode: Option<String>,
     limit: Option<u32>,
 ) -> Result<Vec<RadioStation>, String> {
-    {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        if !is_plugin_enabled(&conn, ONLINE_RADIO_PLUGIN_ID) {
-            return Err("Online Radio plugin is disabled in Settings -> Plugins.".to_string());
-        }
+    if !is_plugin_installed_and_enabled(&state, ONLINE_RADIO_PLUGIN_ID) {
+        return Err("Online Radio plugin is not installed or is disabled. Install it from Settings -> Marketplace.".to_string());
     }
 
     let mirrors = resolve_radio_browser_mirrors(&state).await;
@@ -3816,11 +3927,8 @@ async fn cmd_radio_play_station(
     state: State<'_, AppState>,
     station: RadioStation,
 ) -> Result<RadioStatePayload, String> {
-    {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        if !is_plugin_enabled(&conn, ONLINE_RADIO_PLUGIN_ID) {
-            return Err("Online Radio plugin is disabled in Settings -> Plugins.".to_string());
-        }
+    if !is_plugin_installed_and_enabled(&state, ONLINE_RADIO_PLUGIN_ID) {
+        return Err("Online Radio plugin is not installed or is disabled. Install it from Settings -> Marketplace.".to_string());
     }
     if state.network_governor.is_offline() {
         return Err("Offline Mode is enabled in Settings -> Network.".to_string());
@@ -4618,6 +4726,11 @@ fn cmd_player_get_signal_path(state: State<'_, AppState>) -> Result<SignalPathSn
 }
 
 #[tauri::command]
+fn cmd_player_get_spectrum(state: State<'_, AppState>, bands: Option<usize>) -> Vec<f32> {
+    state.audio.spectrum_bands(bands.unwrap_or(36).clamp(8, 64))
+}
+
+#[tauri::command]
 async fn cmd_player_search_autoeq_db(
     state: State<'_, AppState>,
     query: String,
@@ -5367,6 +5480,7 @@ pub fn run() {
             let lyrics_dir = data_dir.join("lyrics");
             let skins_dir = data_dir.join("skins");
             let skins_cache_dir = data_dir.join("skins-cache");
+            let plugins_dir = data_dir.join("plugins");
             let marketplace_cache_dir = data_dir.join("marketplace-cache");
             let autoeq_cache_dir = data_dir.join("autoeq-cache");
             let cloud_cache_dir = data_dir.join("cloud_cache");
@@ -5374,6 +5488,7 @@ pub fn run() {
             std::fs::create_dir_all(&lyrics_dir)?;
             std::fs::create_dir_all(&skins_dir)?;
             std::fs::create_dir_all(&skins_cache_dir)?;
+            std::fs::create_dir_all(&plugins_dir)?;
             std::fs::create_dir_all(&marketplace_cache_dir)?;
             std::fs::create_dir_all(&autoeq_cache_dir)?;
             std::fs::create_dir_all(&cloud_cache_dir)?;
@@ -5381,6 +5496,8 @@ pub fn run() {
 
             let (initial_skins, _skin_warnings) = load_all_skins(&skins_dir, &skins_cache_dir);
             let skins_registry = Arc::new(Mutex::new(initial_skins));
+            let (initial_plugins, _plugin_warnings) = load_installed_plugins(&plugins_dir);
+            let plugins_registry = Arc::new(Mutex::new(initial_plugins.clone()));
 
             let auto_rescan = read_bool_setting(&conn, "auto_rescan_on_launch", true);
             let auto_watch = read_bool_setting(&conn, "auto_watch_folders", true);
@@ -5406,6 +5523,12 @@ pub fn run() {
             let offline_mode = read_bool_setting(&conn, "offline_mode", false);
             let allowlists = {
                 let mut map = default_plugin_allowlists();
+                for rec in &initial_plugins {
+                    if !rec.manifest.default_allowed_hosts.is_empty() {
+                        map.entry(rec.manifest.id.clone())
+                            .or_insert_with(|| rec.manifest.default_allowed_hosts.clone());
+                    }
+                }
                 if let Ok(Some(raw)) = get_setting(&conn, "plugin_host_allowlists") {
                     if let Ok(saved) = serde_json::from_str::<HashMap<String, Vec<String>>>(&raw) {
                         for (k, v) in saved {
@@ -5523,9 +5646,11 @@ pub fn run() {
                 lyrics_dir: lyrics_dir.clone(),
                 skins_dir: skins_dir.clone(),
                 skins_cache_dir: skins_cache_dir.clone(),
+                plugins_dir: plugins_dir.clone(),
                 marketplace_cache_dir: marketplace_cache_dir.clone(),
                 autoeq_cache_dir: autoeq_cache_dir.clone(),
                 skins_registry: skins_registry.clone(),
+                plugins_registry: plugins_registry.clone(),
                 scanning: Arc::new(AtomicBool::new(false)),
                 analyzing_loudness: Arc::new(AtomicBool::new(false)),
                 audio: Arc::clone(&audio),
@@ -6115,6 +6240,7 @@ pub fn run() {
             cmd_player_import_autoeq,
             cmd_player_list_autoeq_presets,
             cmd_player_get_signal_path,
+            cmd_player_get_spectrum,
             cmd_player_search_autoeq_db,
             cmd_player_fetch_autoeq_profile,
             cmd_player_get_audio_prefs,
@@ -6137,6 +6263,9 @@ pub fn run() {
             cmd_clear_network_log,
             cmd_list_plugins,
             cmd_set_plugin_enabled,
+            cmd_inspect_local_plugin,
+            cmd_import_local_plugin,
+            cmd_remove_plugin,
             cmd_radio_search,
             cmd_radio_play_station,
             cmd_radio_stop,
@@ -6159,6 +6288,7 @@ pub fn run() {
             cmd_gdrive_clear_cache,
             cmd_marketplace_fetch_catalog,
             cmd_marketplace_install_skin,
+            cmd_marketplace_install_plugin,
             cmd_marketplace_resolve_github_repo,
             cmd_marketplace_confirm_staged_skin,
             cmd_marketplace_discard_staged_skin,

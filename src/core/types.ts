@@ -135,6 +135,7 @@ export interface AlbumSummary {
   total_duration_ms: number;
   source_kind: "local" | "gdrive" | "mixed";
   is_pinned_offline: boolean;
+  play_count?: number;
 }
 
 export interface ArtistSummary {
@@ -537,10 +538,22 @@ export interface PluginDescriptor {
   version: string;
   author: string;
   description: string;
+  module?: string;
   builtin: boolean;
   enabled: boolean;
   default_allowed_hosts: string[];
   contributions: PluginContributions;
+}
+
+export interface LocalPluginInspection {
+  id: string;
+  name: string;
+  author: string;
+  version: string;
+  description: string;
+  module: string;
+  sha256: string;
+  default_allowed_hosts: string[];
 }
 
 export interface RadioStation {
@@ -612,6 +625,7 @@ export interface MarketplaceEntry {
   min_app_version: string;
   api_version: number;
   base_layout?: string | null;
+  module?: string | null;
   tags: string[];
   repo_url?: string | null;
 }
