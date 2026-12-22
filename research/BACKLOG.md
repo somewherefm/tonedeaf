@@ -14,7 +14,7 @@
 - [ ] **Deckade / ClickWheel** retro tactile skinpacks.
 
 ## Platform, Plugins & Ecosystem
-- [ ] **Milestone D — Free Community Marketplace** (`somewherefm/tonedeaf-marketplace`) with SHA-256 verification for skins & plugins.
+- [x] **Milestone D — Free Community Marketplace** (`somewherefm/tonedeaf-marketplace`) with SHA-256 verification for skins & plugins.
 - [ ] **Online Radio Catalogue Upgrade** (richer station discovery/browsing beyond initial Radio-Browser preset list).
 - [ ] **Online Streaming Plugin** (opt-in e.g. YT Music / InnerTube) + **Playlist Import** (Spotify / YT Music).
 - [ ] **Music Map** (Melodex-inspired visual library map), **Recommendation Algorithm**, and **Audiobook / Podcast Plugins**.

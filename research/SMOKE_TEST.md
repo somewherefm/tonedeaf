@@ -57,8 +57,8 @@ Run this checklist on the **Clean** skin before merging any milestone branch int
 - [x] **Clear Cache** removes unpinned cached files while preserving pinned copies unless **Clear All (incl. pinned)** is clicked.
 
 ## 9. Free Marketplace (Milestone D)
-- [ ] Opening `Settings → Marketplace` fetches the catalog lazily with ETag caching and displays `"Last updated"`.
-- [ ] Enabling **Offline Mode** serves the cached catalog with a stale warning banner and records only `host`, `purpose`, `bytes`, and `status` in the **Network Activity Log**.
-- [ ] Installing a verified skin verifies SHA-256 before extraction, installs cleanly, and appears under `Installed` and `Appearance`.
-- [ ] Pasting a GitHub repository URL resolves the latest release `.tdskin` asset, displays the unverified **First-Install Warning** modal with collapsed **Security details**, and installs cleanly on confirmation.
-- [ ] **Install Skin File…** works directly from `Marketplace` and shows the local **First-Install Warning** modal.
+- [x] Opening `Settings → Marketplace` fetches the catalog lazily with ETag caching and displays `"Last updated"`.
+- [x] Enabling **Offline Mode** serves the cached catalog with a stale warning banner and records only `host`, `purpose`, `bytes`, and `status` in the **Network Activity Log**.
+- [x] Installing a verified skin verifies SHA-256 before extraction, installs cleanly, and appears under `Installed` and `Appearance`.
+- [x] Pasting a GitHub repository URL resolves the latest release `.tdskin` asset, displays the unverified **First-Install Warning** modal with collapsed **Security details**, and installs cleanly on confirmation.
+- [x] **Install Skin File…** works directly from `Marketplace` and shows the local **First-Install Warning** modal.
