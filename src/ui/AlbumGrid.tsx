@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { CheckCircle2, Cloud, FolderPlus, Play, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useContextMenuStore } from "../core/contextMenuStore";
 import { useGdriveStore } from "../core/gdriveStore";
 import { useLibraryStore } from "../core/libraryStore";
@@ -8,9 +8,10 @@ import { usePlayerStore } from "../core/playerStore";
 import { isPluginEnabledInList, usePluginStore } from "../core/pluginStore";
 import { useThemeStore } from "../core/themeStore";
 import type { AlbumSort, AlbumSummary } from "../core/types";
-import { CdShelfView } from "../plugins/cd-experience/CdShelfView";
 import { CoverArt } from "./CoverArt";
 import { CustomSelect } from "./CustomControls";
+
+const LiteShelf3D = lazy(() => import("../plugins/cd-experience/shelf3d/LiteShelf3D"));
 
 interface AlbumGridProps {
   mode?: "all" | "recent" | "gdrive";
@@ -356,13 +357,28 @@ export function AlbumGrid({ mode = "all" }: AlbumGridProps) {
           </button>
         </div>
       ) : effectiveViewMode === "shelf" ? (
-        <CdShelfView
-          albums={displayedAlbums}
-          sortMode={mode === "recent" ? "recent" : albumSort}
-          onOpenAlbum={(id) => void openAlbum(id)}
-          onPlayAlbum={(id) => void playAlbum(id, false)}
-          onAlbumContextMenu={(e, id, title) => openAlbumMenu(e, id, title)}
-        />
+        <Suspense
+          fallback={
+            <div
+              className="flex h-[calc(100vh-195px)] min-h-[420px] items-center justify-center rounded-xl border text-xs"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              Loading 3D CD Shelf...
+            </div>
+          }
+        >
+          <LiteShelf3D
+            albums={displayedAlbums}
+            sortMode={mode === "recent" ? "recent" : albumSort}
+            onOpenAlbum={(id) => void openAlbum(id)}
+            onPlayAlbum={(id) => void playAlbum(id, false)}
+            onAlbumContextMenu={(e, id, title) => openAlbumMenu(e, id, title)}
+          />
+        </Suspense>
       ) : (
         <div
           style={{
