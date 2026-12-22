@@ -1,0 +1,409 @@
+/* ==========================================================================
+   tonedeaf Structural Layout: retro-window (Auraloom Cupid-inspired)
+   Strictly scoped under :root[data-layout="retro-window"] and .rw-* classes
+   so Clean and Spotify TUI skins remain untouched.
+
+   Default --rw-* tokens derive from standard skin tokens so any external
+   .tdskin targeting base_layout: "retro-window" looks cohesive automatically.
+   Built-in cupid-retro overrides these explicitly per scheme.
+   ========================================================================== */
+
+:root[data-layout="retro-window"] {
+  --rw-pixel-font: "Silkscreen", "Consolas", "Courier New", monospace;
+  --rw-desktop: var(--bg-sidebar);
+  --rw-bar: color-mix(in srgb, var(--bg-sidebar) 86%, var(--text-primary) 14%);
+  --rw-bar-elevated: color-mix(in srgb, var(--bg-sidebar) 78%, var(--bg-surface) 22%);
+  --rw-bar-border: var(--border-subtle);
+  --rw-bar-ink: var(--text-primary);
+  --rw-bar-muted: var(--text-secondary);
+  --rw-win-bg: var(--bg-canvas);
+  --rw-win-card: var(--bg-surface);
+  --rw-win-border: color-mix(in srgb, var(--text-primary) 80%, var(--border-subtle) 20%);
+  --rw-win-inner-border: var(--border-subtle);
+  --rw-win-highlight: color-mix(in srgb, var(--bg-surface) 80%, #ffffff 20%);
+  --rw-win-shadow: color-mix(in srgb, var(--text-primary) 34%, transparent);
+  --rw-titlebar-from: var(--bg-surface);
+  --rw-titlebar-to: color-mix(in srgb, var(--bg-surface) 82%, var(--border-subtle) 18%);
+  --rw-titlebar-ink: var(--text-primary);
+  --rw-star: var(--accent);
+  --rw-dot: color-mix(in srgb, var(--text-primary) 12%, transparent);
+}
+
+.rw-shell {
+  background-color: var(--rw-desktop);
+  color: var(--rw-bar-ink);
+}
+
+.rw-shell[data-retro-dots="true"] .rw-desktop-stage {
+  background-image: radial-gradient(var(--rw-dot) 1.2px, transparent 1.2px);
+  background-size: 20px 20px;
+}
+
+.rw-pixel-font {
+  font-family: var(--rw-pixel-font);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Custom Retro Scrollbars ---------- */
+.rw-sidebar::-webkit-scrollbar,
+.rw-window-body *::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.rw-sidebar::-webkit-scrollbar-track,
+.rw-window-body *::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rw-sidebar::-webkit-scrollbar-thumb {
+  background-color: var(--rw-bar-border);
+  border-radius: 4px;
+}
+
+.rw-window-body *::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--rw-win-border) 38%, transparent);
+  border-radius: 4px;
+}
+
+/* ---------- Top OS Bar ---------- */
+.rw-topbar {
+  height: 42px;
+  min-height: 42px;
+  background-color: var(--rw-bar);
+  border-bottom: 2px solid var(--rw-bar-border);
+  color: var(--rw-bar-ink);
+}
+
+.rw-search-box {
+  background-color: var(--rw-bar-elevated);
+  border: 1.5px solid var(--rw-bar-border);
+  border-radius: 7px;
+  color: var(--rw-bar-ink);
+  transition: border-color 140ms ease;
+}
+
+.rw-search-box:focus-within {
+  border-color: var(--rw-star);
+}
+
+.rw-search-box input {
+  color: var(--rw-bar-ink);
+}
+
+.rw-search-box input::placeholder {
+  color: var(--rw-bar-muted);
+}
+
+/* ---------- Left Retro Dock ---------- */
+.rw-sidebar {
+  background-color: var(--rw-desktop);
+  border-right: 2px solid var(--rw-bar-border);
+  color: var(--rw-bar-ink);
+}
+
+.rw-nav-item {
+  border-left: 3px solid transparent;
+  border-radius: 6px;
+  color: var(--rw-bar-muted);
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.rw-nav-item:hover {
+  background-color: var(--rw-bar-elevated);
+  color: var(--rw-bar-ink);
+}
+
+.rw-nav-item[data-active="true"] {
+  background-color: var(--rw-bar-elevated);
+  border-left-color: var(--rw-star);
+  color: var(--rw-bar-ink);
+  font-weight: 700;
+}
+
+.rw-sidebar-divider {
+  border-top: 1.5px dashed var(--rw-bar-border);
+}
+
+/* ---------- Main Retro Window ---------- */
+.rw-window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  background-color: var(--rw-win-bg);
+  color: var(--text-primary);
+  border: 2px solid var(--rw-win-border);
+  border-radius: 14px;
+  box-shadow:
+    inset 0 0 0 2px var(--rw-win-highlight),
+    inset 0 0 0 3.5px var(--rw-win-inner-border),
+    5px 6px 0 var(--rw-win-shadow);
+  overflow: visible;
+}
+
+.rw-win-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 12px;
+  background: linear-gradient(180deg, var(--rw-titlebar-from) 0%, var(--rw-titlebar-to) 100%);
+  border-bottom: 2px solid var(--rw-win-border);
+  border-radius: 12px 12px 0 0;
+  color: var(--rw-titlebar-ink);
+}
+
+.rw-win-title {
+  font-family: var(--rw-pixel-font);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--rw-titlebar-ink);
+}
+
+.rw-window-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 0 0 12px 12px;
+  background-color: var(--rw-win-bg);
+  color: var(--text-primary);
+}
+
+/* Cohesive retro details for views rendered inside the main window */
+.rw-window-body h1,
+.rw-window-body h2,
+.rw-window-body h3 {
+  font-family: var(--rw-pixel-font);
+  letter-spacing: 0.01em;
+}
+
+.rw-window-body [data-slot="cover-art"] {
+  border: 2px solid var(--rw-win-border);
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--rw-win-border) 32%, transparent);
+}
+
+.rw-window-body .rounded-xl.border {
+  border-width: 2px;
+  border-color: var(--rw-win-border);
+  box-shadow: 3px 3px 0 color-mix(in srgb, var(--rw-win-border) 26%, transparent);
+}
+
+.rw-window-body button[data-album-card],
+.rw-window-body [role="button"][data-album-card] {
+  background-color: var(--rw-win-card);
+  border: 2px solid var(--rw-win-border);
+  border-radius: 10px;
+  box-shadow: 3px 3px 0 var(--rw-win-shadow);
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+
+.rw-window-body button[data-album-card]:hover,
+.rw-window-body [role="button"][data-album-card]:hover {
+  transform: translate(-1.5px, -2.5px);
+  box-shadow: 4px 5px 0 var(--rw-win-shadow);
+}
+
+/* ---------- Chunky Tactile Buttons ---------- */
+.rw-win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1.5px solid var(--rw-win-border);
+  background-color: var(--rw-win-card);
+  color: var(--text-primary);
+  box-shadow:
+    inset -1.5px -1.5px 0 var(--rw-win-inner-border),
+    0 1.5px 0 color-mix(in srgb, var(--rw-win-border) 45%, transparent);
+  cursor: pointer;
+  transition: transform 90ms ease, background-color 120ms ease;
+}
+
+.rw-win-btn:hover {
+  background-color: var(--bg-surface-hover);
+}
+
+.rw-win-btn:active {
+  transform: translateY(1.5px);
+}
+
+.rw-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1.5px solid var(--rw-bar-border);
+  background-color: var(--rw-bar-elevated);
+  color: var(--rw-bar-ink);
+  cursor: pointer;
+  transition: transform 90ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.rw-bar-btn:hover:not(:disabled) {
+  border-color: var(--rw-star);
+  color: var(--rw-star);
+}
+
+.rw-bar-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.rw-bar-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.rw-pixel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  min-width: 40px;
+  border-radius: 8px;
+  border: 2px solid var(--rw-win-border);
+  background: linear-gradient(180deg, var(--rw-titlebar-from) 0%, var(--rw-titlebar-to) 100%);
+  color: var(--rw-titlebar-ink);
+  box-shadow:
+    inset 0 1.5px 0 var(--rw-win-highlight),
+    inset 0 -2px 0 var(--rw-win-inner-border),
+    0 2.5px 0 var(--rw-win-border);
+  cursor: pointer;
+  transition: transform 90ms ease, box-shadow 90ms ease;
+}
+
+.rw-pixel-btn:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+
+.rw-pixel-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 1px 0 var(--rw-win-inner-border),
+    0 0.5px 0 var(--rw-win-border);
+}
+
+.rw-pixel-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rw-pixel-btn-main {
+  min-width: 48px;
+  background: var(--accent);
+  color: var(--accent-foreground);
+  box-shadow:
+    inset 0 1.5px 0 color-mix(in srgb, #ffffff 30%, transparent),
+    0 2.5px 0 var(--rw-win-border);
+}
+
+/* ---------- Pixel Ornaments ---------- */
+.rw-bow-ornament {
+  position: absolute;
+  top: -13px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 52px;
+  height: 22px;
+  pointer-events: none;
+  z-index: 12;
+  filter: drop-shadow(0 2px 0 var(--rw-win-shadow));
+}
+
+.rw-bottom-heart {
+  position: absolute;
+  bottom: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 22px;
+  height: 18px;
+  pointer-events: none;
+  z-index: 12;
+  filter: drop-shadow(0 2px 0 var(--rw-win-shadow));
+}
+
+/* ---------- Bottom Retro Player Bar ---------- */
+.rw-player-bar {
+  height: 70px;
+  min-height: 70px;
+  background-color: var(--rw-bar);
+  border-top: 2px solid var(--rw-bar-border);
+  color: var(--rw-bar-ink);
+}
+
+.rw-heart-square {
+  width: 54px;
+  height: 100%;
+  background: linear-gradient(180deg, var(--rw-titlebar-from) 0%, var(--rw-titlebar-to) 100%);
+  color: var(--rw-titlebar-ink);
+  border: none;
+  border-right: 2px solid var(--rw-win-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter 120ms ease;
+}
+
+.rw-heart-square:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.rw-heart-square[data-liked="true"] {
+  color: var(--accent);
+}
+
+/* ---------- Star Seek Bar & Retro Volume Bar ---------- */
+.rw-seek-track {
+  position: relative;
+  height: 8px;
+  border-radius: 5px;
+  background-color: var(--rw-bar-elevated);
+  border: 1.5px solid var(--rw-bar-border);
+  cursor: pointer;
+}
+
+.rw-seek-fill {
+  height: 100%;
+  border-radius: 3.5px;
+  background-color: var(--accent);
+}
+
+.rw-seek-thumb {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 0 var(--rw-win-border));
+}
+
+.rw-vol-track {
+  position: relative;
+  height: 8px;
+  width: 68px;
+  border-radius: 5px;
+  background-color: var(--rw-bar-elevated);
+  border: 1.5px solid var(--rw-bar-border);
+  cursor: pointer;
+}
+
+.rw-vol-fill {
+  height: 100%;
+  border-radius: 3.5px;
+  background-color: var(--rw-star);
+}
+
+.rw-mini-shell {
+  background-color: var(--rw-desktop);
+  color: var(--text-primary);
+}

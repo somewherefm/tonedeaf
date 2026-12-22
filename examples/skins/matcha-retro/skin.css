@@ -1,0 +1,3 @@
+[data-slot="player-bar"] {
+  border-top: 2px solid var(--border-subtle);
+}

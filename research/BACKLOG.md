@@ -7,9 +7,16 @@
 - [ ] **CD Shelf & Spinning CD / Visualizer Modes** *(inspired by CDPlayer)*: `Grid | CD Shelf` view toggle in *Albums* (wooden shelves, A–Z dividers, jewel-case overlay) plus Spinning CD (with flip-to-data-side) and album-colored bar visualizer in Fullscreen Now Playing.
 - [ ] **DJ Transition Editor / AutoMix** *(inspired by Mochy)*: Visual transition editor between consecutive tracks with overlapping waveforms, BPM detection & Beat-Match toggle (WSOLA), synced lyrics at the splice point, draggable **Mix** & **HPF** automation curves, presets, preview, and per-playlist saved transitions.
 
+## Audiophile & IEM Features (Poweramp-inspired)
+- [ ] **Parametric EQ Mode:** Add/remove bands (e.g. 5–32 bands) with free `Hz`, filter types (`Peaking`, `Low Shelf`, `High Shelf`, `Low Pass`, `High Pass`, `Band Pass`), `Q` factor (`0.1–12`), `L+R` / `L` / `R` channel assignment, and an exposed **Preamp** slider alongside the existing soft limiter.
+- [ ] **AutoEq IEM Presets & Import:** Import AutoEq / `squig.link` `.txt` parametric EQ files and add searchable AutoEq IEM/headphone presets (with target curve choices like *Harman IE*, *oratory1990*, *Crinacle*), bound per output device/DAC.
+- [ ] **Signal Path ("Audio Info") Readout:** Display the live signal chain (`Source` → `Resampler / DSP` → `Output`) in the EQ/Audio Info panel showing file format, bit depth, sample rate, active EQ/ReplayGain, and output mode.
+- [ ] **WASAPI Exclusive / Bit-Perfect Output:** Optional exclusive output mode on Windows (and USB Exclusive on future Android `v2.0`) with dynamic track sample-rate matching (*Follow Track*).
+
 ## Structural Skinpacks (Desktop & future Android)
 - [ ] **Winamp / Nextamp** classic skinpack (LED clock, spectrum bars, marquee, collapsible 10-band EQ deck, tabbed library/radio/podcast panel).
-- [ ] **Auraloom-inspired** skinpacks (*Vinyl*, *Neumorphic*, *Cupid* retro desktop window).
+- [ ] **Auraloom-inspired** skinpacks (*Vinyl*, *Neumorphic*) — *Cupid* (`retro-window` / `cupid-retro` + `matcha-retro.tdskin`) v1 built on `feat/retro-window-skin`.
+- [ ] **Skin Polish Pass:** Visually refine and upgrade all available skins (`Clean`, `Spotify TUI`, `Cupid Retro` / `retro-window`, and Marketplace `.tdskin` packs) across light/dark schemes, card spacing, typography, and view-specific states.
 - [ ] **CD Hi-Fi Deck** skinpack.
 - [ ] **Deckade / ClickWheel** retro tactile skinpacks.
 
